@@ -11,7 +11,7 @@ SAVES_DIR = os.environ.get("SYNC_SAVES_DIR", os.path.expanduser("~/psp-saves"))
 API_KEY = os.environ.get("SYNC_API_KEY", "change-me-to-a-secure-key")
 
 # Limits
-MAX_SAVE_SIZE = 16 * 1024 * 1024  # 16MB max per save
+MAX_SAVE_SIZE = 64 * 1024 * 1024  # 64MB max per save
 
 # Backups
 MAX_BACKUPS_PER_GAME = 20

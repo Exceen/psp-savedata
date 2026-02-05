@@ -115,8 +115,8 @@ static int http_request(const char *method, const char *path,
         return NET_ERROR_CONNECT;
     }
 
-    // Build HTTP request
-    int request_size = 512 + strlen(path) + strlen(g_config.api_key) + body_len;
+    // Build HTTP request headers (body is sent separately)
+    int request_size = 512 + strlen(path) + strlen(g_config.api_key);
     request = malloc(request_size);
     if (!request) {
         close(sock);
@@ -164,32 +164,42 @@ static int http_request(const char *method, const char *path,
         }
     }
 
-    // Read response
-    resp_buf = malloc(HTTP_BUFFER_SIZE);
-    if (!resp_buf) {
-        goto cleanup;
-    }
-
-    uint32_t total_read = 0;
+    // Read response headers first
+    char resp_header_buf[2048];
+    int resp_header_len = 0;
     int bytes;
-    while ((bytes = recv(sock, resp_buf + total_read, HTTP_BUFFER_SIZE - total_read - 1, 0)) > 0) {
-        total_read += bytes;
-        if (total_read >= HTTP_BUFFER_SIZE - 1) break;
-    }
-    resp_buf[total_read] = '\0';
 
-    if (total_read == 0) {
+    // Read until we find \r\n\r\n (end of headers)
+    while (resp_header_len < (int)sizeof(resp_header_buf) - 1) {
+        bytes = recv(sock, resp_header_buf + resp_header_len, 1, 0);
+        if (bytes <= 0) break;
+        resp_header_len++;
+        resp_header_buf[resp_header_len] = '\0';
+        if (resp_header_len >= 4 && strncmp(resp_header_buf + resp_header_len - 4, "\r\n\r\n", 4) == 0) {
+            break;
+        }
+    }
+
+    if (resp_header_len == 0) {
         pspDebugScreenPrintf("No response\n");
         goto cleanup;
     }
 
     // Parse HTTP status code
     int status_code = 0;
-    if (strncmp((char*)resp_buf, "HTTP/", 5) == 0) {
-        char *status_str = strchr((char*)resp_buf, ' ');
+    if (strncmp(resp_header_buf, "HTTP/", 5) == 0) {
+        char *status_str = strchr(resp_header_buf, ' ');
         if (status_str) {
             status_code = atoi(status_str + 1);
         }
+    }
+
+    // Get Content-Length if present
+    uint32_t content_length = 0;
+    char *cl_header = strstr(resp_header_buf, "Content-Length:");
+    if (!cl_header) cl_header = strstr(resp_header_buf, "content-length:");
+    if (cl_header) {
+        content_length = (uint32_t)atoi(cl_header + 15);
     }
 
     if (status_code == 401 || status_code == 403) {
@@ -197,17 +207,25 @@ static int http_request(const char *method, const char *path,
         goto cleanup;
     }
 
-    // Find body (after \r\n\r\n)
-    char *body_start = strstr((char*)resp_buf, "\r\n\r\n");
-    if (body_start && response && response_len) {
-        body_start += 4;
-        uint32_t body_size = total_read - (body_start - (char*)resp_buf);
-        *response = malloc(body_size + 1);
-        if (*response) {
-            memcpy(*response, body_start, body_size);
-            (*response)[body_size] = '\0';
-            *response_len = body_size;
+    // Read body if needed
+    if (response && response_len && content_length > 0) {
+        resp_buf = malloc(content_length + 1);
+        if (!resp_buf) {
+            pspDebugScreenPrintf("Body malloc failed (%lu)\n", (unsigned long)content_length);
+            goto cleanup;
         }
+
+        uint32_t total_read = 0;
+        while (total_read < content_length) {
+            bytes = recv(sock, resp_buf + total_read, content_length - total_read, 0);
+            if (bytes <= 0) break;
+            total_read += bytes;
+        }
+        resp_buf[total_read] = '\0';
+
+        *response = resp_buf;
+        *response_len = total_read;
+        resp_buf = NULL;  // Don't free, caller owns it now
     }
 
     ret = status_code;
@@ -514,12 +532,35 @@ int net_download_save(const char *game_id, uint8_t **buffer, uint32_t *size) {
 
 int net_upload_save(const char *game_id, const uint8_t *buffer, uint32_t size, uint64_t modified) {
     char path[128];
+    uint8_t *response = NULL;
+    uint32_t response_len = 0;
+
     snprintf(path, sizeof(path), "/saves/%s?modified=%llu", game_id, modified);
 
-    int status = http_request("PUT", path, buffer, size, NULL, NULL);
-    if (status < 0) return status;
-    if (status != 200 && status != 201) return NET_ERROR_HTTP;
+    int status = http_request("PUT", path, buffer, size, &response, &response_len);
 
+    if (status < 0) {
+        pspDebugScreenPrintf("    HTTP error: %d\n", status);
+        if (response) free(response);
+        return status;
+    }
+
+    if (status != 200 && status != 201) {
+        pspDebugScreenPrintf("    Server error %d", status);
+        if (response && response_len > 0) {
+            // Try to show error message (truncate if too long)
+            char err_msg[64];
+            int len = response_len < 60 ? response_len : 60;
+            memcpy(err_msg, response, len);
+            err_msg[len] = '\0';
+            pspDebugScreenPrintf(": %s", err_msg);
+        }
+        pspDebugScreenPrintf("\n");
+        if (response) free(response);
+        return status;  // Return actual HTTP status code
+    }
+
+    if (response) free(response);
     return NET_OK;
 }
 

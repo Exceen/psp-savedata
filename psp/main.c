@@ -111,21 +111,13 @@ static int do_sync(void) {
     }
 
     // Execute sync
-    ui_clear();
     ret = sync_execute_all(&combined_saves, progress_callback);
 
-    net_shutdown();
+    // sync_execute_all already shows detailed results and "Press any button..."
+    // Just wait for input - don't clear the screen!
+    ui_wait_button();
 
-    if (ret < 0) {
-        ui_error("Some saves failed to sync");
-    } else {
-        ui_clear();
-        ui_set_color(COLOR_GREEN);
-        ui_print(0, 0, "Sync completed successfully!");
-        ui_set_color(COLOR_WHITE);
-        ui_status("Press any button to continue");
-        ui_wait_button();
-    }
+    net_shutdown();
 
     return ret;
 }

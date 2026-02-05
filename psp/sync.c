@@ -83,7 +83,7 @@ int sync_execute(SaveEntry *entry) {
         ret = saves_pack(entry->game_id, &buffer, &size);
         if (ret < 0) {
             pspDebugScreenPrintf("  Pack failed: %d\n", ret);
-            return ret;
+            return -100;  // Pack error
         }
         pspDebugScreenPrintf("  Packed %lu bytes\n", (unsigned long)size);
 
@@ -96,7 +96,7 @@ int sync_execute(SaveEntry *entry) {
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
         } else {
-            pspDebugScreenPrintf("  Upload failed: %d\n", ret);
+            pspDebugScreenPrintf("  Upload ret: %d\n", ret);
         }
         return ret;
     }
@@ -137,9 +137,10 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     int current = 0;
     int total = sync_count_pending(list);
 
-    // Track failed game IDs
+    // Track failed game IDs and error codes
     char failed_ids[MAX_FAILURES][GAME_ID_LEN];
-    int failed_actions[MAX_FAILURES];  // Store action type for display
+    int failed_actions[MAX_FAILURES];
+    int failed_codes[MAX_FAILURES];
 
     pspDebugScreenClear();
     pspDebugScreenSetXY(0, 0);
@@ -154,11 +155,12 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 
         int action = entry->action;
         int ret = sync_execute(entry);
-        if (ret < 0) {
+        if (ret < 0 || (ret >= 400 && ret < 600)) {
             if (errors < MAX_FAILURES) {
                 strncpy(failed_ids[errors], entry->game_id, GAME_ID_LEN - 1);
                 failed_ids[errors][GAME_ID_LEN - 1] = '\0';
                 failed_actions[errors] = action;
+                failed_codes[errors] = ret;
             }
             errors++;
         } else {
@@ -174,7 +176,7 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
         int display_count = errors < MAX_FAILURES ? errors : MAX_FAILURES;
         for (int i = 0; i < display_count; i++) {
             const char *action_str = failed_actions[i] == SYNC_ACTION_UPLOAD ? "UP" : "DL";
-            pspDebugScreenPrintf("  [%s] %s\n", action_str, failed_ids[i]);
+            pspDebugScreenPrintf("  [%s] %s (err:%d)\n", action_str, failed_ids[i], failed_codes[i]);
         }
         if (errors > MAX_FAILURES) {
             pspDebugScreenPrintf("  ... and %d more\n", errors - MAX_FAILURES);

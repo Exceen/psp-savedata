@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define MAX_SAVES 256
-#define GAME_ID_LEN 16
+#define GAME_ID_LEN 64
 #define TITLE_LEN 128
 #define HASH_LEN 65  // SHA256 hex string + null
 

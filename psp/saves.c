@@ -441,7 +441,7 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     char filepath[512];
     SceIoDirent dir;
 
-    pspDebugScreenPrintf("    pack: start\n");
+    pspDebugScreenPrintf("    pack: %s\n", game_id);
 
     snprintf(dirpath, sizeof(dirpath), "%s/%s", SAVEDATA_PATH, game_id);
 
@@ -452,7 +452,7 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     memset(&dir, 0, sizeof(dir));
     SceUID dfd = sceIoDopen(dirpath);
     if (dfd < 0) {
-        pspDebugScreenPrintf("    pack: can't open dir\n");
+        pspDebugScreenPrintf("    can't open: %s (err:%d)\n", dirpath, dfd);
         return -1;
     }
 
