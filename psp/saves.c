@@ -628,8 +628,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
 
     *size = ptr - *buffer;
 
-    pspDebugScreenPrintf("    pack: done, %lu bytes\n", (unsigned long)*size);
-
     free(offsets);
     free(crcs);
     free(file_sizes);
