@@ -1,0 +1,162 @@
+#include <pspkernel.h>
+#include <pspdebug.h>
+#include <pspctrl.h>
+#include <psputility.h>
+#include <string.h>
+
+#include "config.h"
+#include "types.h"
+#include "net.h"
+#include "saves.h"
+#include "sync.h"
+#include "ui.h"
+
+PSP_MODULE_INFO("SaveDataSync", 0, 1, 0);
+PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
+PSP_HEAP_SIZE_KB(-1024);
+
+static int running = 1;
+
+int exit_callback(int arg1, int arg2, void *common) {
+    (void)arg1; (void)arg2; (void)common;
+    running = 0;
+    return 0;
+}
+
+int callback_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    int cbid = sceKernelCreateCallback("Exit Callback", exit_callback, NULL);
+    sceKernelRegisterExitCallback(cbid);
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
+int setup_callbacks(void) {
+    int thid = sceKernelCreateThread("callback_thread", callback_thread,
+                                      0x11, 0xFA0, 0, NULL);
+    if (thid >= 0) {
+        sceKernelStartThread(thid, 0, NULL);
+    }
+    return thid;
+}
+
+static void progress_callback(int current, int total, const char *game_id) {
+    ui_show_progress(current, total, game_id);
+}
+
+static int do_sync(void) {
+    SaveList local = {0};
+    SaveList remote = {0};
+    SaveList combined = {0};
+    int ret;
+
+    ui_clear();
+    ui_status("Scanning local saves...");
+
+    ret = saves_scan_local(&local);
+    if (ret < 0) {
+        ui_error("Failed to scan local saves");
+        return ret;
+    }
+
+    ui_status("Connecting to server...");
+
+    ret = net_init();
+    if (ret < 0) {
+        ui_error("Failed to connect to WiFi");
+        return ret;
+    }
+
+    ui_status("Fetching remote saves...");
+
+    ret = net_fetch_saves(&remote);
+    if (ret < 0) {
+        ui_error("Failed to fetch saves from server");
+        net_shutdown();
+        return ret;
+    }
+
+    ui_status("Comparing saves...");
+
+    ret = sync_compare(&local, &remote, &combined);
+    if (ret < 0) {
+        ui_error("Failed to compare saves");
+        net_shutdown();
+        return ret;
+    }
+
+    int pending = sync_count_pending(&combined);
+    if (pending == 0) {
+        ui_clear();
+        ui_print(0, 0, "All saves are in sync!");
+        ui_status("Press any button to continue");
+        ui_wait_button();
+        net_shutdown();
+        return 0;
+    }
+
+    // Show list and let user confirm
+    ret = ui_show_sync_list(&combined);
+    if (ret == 0) {
+        // User cancelled
+        net_shutdown();
+        return 0;
+    }
+
+    // Execute sync
+    ui_clear();
+    ret = sync_execute_all(&combined, progress_callback);
+
+    net_shutdown();
+
+    if (ret < 0) {
+        ui_error("Some saves failed to sync");
+    } else {
+        ui_clear();
+        ui_set_color(COLOR_GREEN);
+        ui_print(0, 0, "Sync completed successfully!");
+        ui_set_color(COLOR_WHITE);
+        ui_status("Press any button to continue");
+        ui_wait_button();
+    }
+
+    return ret;
+}
+
+int main(void) {
+    setup_callbacks();
+
+    ui_init();
+    sceCtrlSetSamplingCycle(0);
+    sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+
+    ui_clear();
+    ui_print(0, 0, "SaveData Sync v1.0");
+    ui_print(0, 2, "Synchronize your PSP saves with your server");
+
+    while (running) {
+        MenuOption opt = ui_main_menu();
+
+        switch (opt) {
+            case MENU_SYNC:
+                do_sync();
+                break;
+
+            case MENU_SETTINGS:
+                ui_clear();
+                ui_print(0, 0, "Settings");
+                ui_print(0, 2, "Server: " SERVER_HOST);
+                ui_printf(0, 3, "Port: %d", SERVER_PORT);
+                ui_status("Press any button to go back");
+                ui_wait_button();
+                break;
+
+            case MENU_EXIT:
+                running = 0;
+                break;
+        }
+    }
+
+    sceKernelExitGame();
+    return 0;
+}

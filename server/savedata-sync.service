@@ -1,0 +1,17 @@
+[Unit]
+Description=SaveData Sync Server
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/savedata-sync/server
+Environment="SYNC_API_KEY=your-secret-api-key-here"
+Environment="SYNC_SAVES_DIR=/home/pi/psp-saves"
+Environment="SYNC_PORT=8080"
+ExecStart=/home/pi/savedata-sync/server/venv/bin/python app.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

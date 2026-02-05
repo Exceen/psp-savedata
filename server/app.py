@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""
+SaveData Sync Server
+REST API for PSP save data synchronization
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import zipfile
+from datetime import datetime
+from functools import wraps
+from io import BytesIO
+from pathlib import Path
+
+from flask import Flask, request, jsonify, send_file, Response
+
+import config
+
+app = Flask(__name__)
+
+
+def get_saves_dir() -> Path:
+    """Get and ensure saves directory exists."""
+    path = Path(config.SAVES_DIR)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_backups_dir(game_id: str) -> Path:
+    """Get and ensure backups directory for a game exists."""
+    path = get_saves_dir() / "backups" / game_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def create_backup(game_id: str) -> bool:
+    """Create a backup of the current save before overwriting.
+
+    Returns True if backup was created, False if no existing save.
+    """
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+
+    if not save_path.exists():
+        return False
+
+    backups_dir = get_backups_dir(game_id)
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    backup_path = backups_dir / f"{timestamp}.zip"
+
+    # Copy current save to backup
+    shutil.copy2(save_path, backup_path)
+
+    # Also backup metadata if exists
+    meta_path = saves_dir / f"{game_id}.json"
+    if meta_path.exists():
+        backup_meta_path = backups_dir / f"{timestamp}.json"
+        shutil.copy2(meta_path, backup_meta_path)
+
+    # Prune old backups
+    prune_backups(game_id)
+
+    return True
+
+
+def prune_backups(game_id: str) -> int:
+    """Remove old backups keeping only the most recent MAX_BACKUPS_PER_GAME.
+
+    Returns number of backups deleted.
+    """
+    backups_dir = get_backups_dir(game_id)
+
+    # Get all backup zip files sorted by name (which includes timestamp)
+    backups = sorted(backups_dir.glob("*.zip"), reverse=True)
+
+    deleted = 0
+    for old_backup in backups[config.MAX_BACKUPS_PER_GAME:]:
+        old_backup.unlink()
+        # Also delete corresponding metadata
+        old_meta = old_backup.with_suffix(".json")
+        if old_meta.exists():
+            old_meta.unlink()
+        deleted += 1
+
+    return deleted
+
+
+def list_backups(game_id: str) -> list[dict]:
+    """List all backups for a game."""
+    backups_dir = get_backups_dir(game_id)
+    backups = []
+
+    for backup_file in sorted(backups_dir.glob("*.zip"), reverse=True):
+        timestamp_str = backup_file.stem
+        backups.append({
+            "timestamp": timestamp_str,
+            "size": backup_file.stat().st_size,
+            "hash": calculate_hash(backup_file),
+        })
+
+    return backups
+
+
+def require_api_key(f):
+    """Decorator to require valid API key."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        api_key = request.headers.get("X-API-Key")
+        if not api_key or api_key != config.API_KEY:
+            return jsonify({"error": "Unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
+def calculate_hash(save_path: Path) -> str:
+    """Calculate SHA256 hash of a save (ZIP file)."""
+    if not save_path.exists():
+        return ""
+
+    sha256 = hashlib.sha256()
+    with open(save_path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
+def get_save_metadata(game_id: str) -> dict | None:
+    """Get metadata for a save."""
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+    meta_path = saves_dir / f"{game_id}.json"
+
+    if not save_path.exists():
+        return None
+
+    metadata = {
+        "game_id": game_id,
+        "hash": calculate_hash(save_path),
+        "size": save_path.stat().st_size,
+        "modified": int(save_path.stat().st_mtime),
+        "title": game_id,
+    }
+
+    # Load additional metadata if exists
+    if meta_path.exists():
+        try:
+            with open(meta_path) as f:
+                extra = json.load(f)
+                metadata.update(extra)
+        except (json.JSONDecodeError, IOError):
+            pass
+
+    # Try to get title from PARAM.SFO in ZIP
+    if metadata["title"] == game_id:
+        try:
+            with zipfile.ZipFile(save_path, "r") as zf:
+                if "PARAM.SFO" in zf.namelist():
+                    sfo_data = zf.read("PARAM.SFO")
+                    title = parse_sfo_title(sfo_data)
+                    if title:
+                        metadata["title"] = title
+        except (zipfile.BadZipFile, IOError):
+            pass
+
+    return metadata
+
+
+def parse_sfo_title(data: bytes) -> str | None:
+    """Parse TITLE from PARAM.SFO data."""
+    if len(data) < 20:
+        return None
+
+    # Check magic
+    if data[0:4] != b"\x00PSF":
+        return None
+
+    try:
+        key_table_start = int.from_bytes(data[8:12], "little")
+        data_table_start = int.from_bytes(data[12:16], "little")
+        entries_count = int.from_bytes(data[16:20], "little")
+
+        for i in range(entries_count):
+            entry_offset = 20 + i * 16
+            if entry_offset + 16 > len(data):
+                break
+
+            key_offset = int.from_bytes(data[entry_offset:entry_offset + 2], "little")
+            data_offset = int.from_bytes(data[entry_offset + 12:entry_offset + 16], "little")
+
+            # Get key name
+            key_start = key_table_start + key_offset
+            key_end = data.find(b"\x00", key_start)
+            if key_end == -1:
+                continue
+            key = data[key_start:key_end].decode("utf-8", errors="ignore")
+
+            if key == "TITLE":
+                # Get value
+                value_start = data_table_start + data_offset
+                value_end = data.find(b"\x00", value_start)
+                if value_end == -1:
+                    continue
+                return data[value_start:value_end].decode("utf-8", errors="ignore")
+    except (ValueError, IndexError):
+        pass
+
+    return None
+
+
+@app.route("/saves", methods=["GET"])
+@require_api_key
+def list_saves():
+    """List all saves with metadata."""
+    saves_dir = get_saves_dir()
+    saves = []
+
+    for save_file in saves_dir.glob("*.zip"):
+        game_id = save_file.stem
+        metadata = get_save_metadata(game_id)
+        if metadata:
+            saves.append(metadata)
+
+    # Sort by title
+    saves.sort(key=lambda x: x.get("title", x["game_id"]))
+
+    return jsonify({"saves": saves})
+
+
+@app.route("/saves/<game_id>", methods=["GET"])
+@require_api_key
+def download_save(game_id: str):
+    """Download a save as ZIP."""
+    # Validate game_id (prevent path traversal)
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+
+    if not save_path.exists():
+        return jsonify({"error": "Save not found"}), 404
+
+    return send_file(
+        save_path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=f"{game_id}.zip"
+    )
+
+
+@app.route("/saves/<game_id>", methods=["PUT"])
+@require_api_key
+def upload_save(game_id: str):
+    """Upload a save (ZIP data in body)."""
+    # Validate game_id
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    # Check content length
+    content_length = request.content_length or 0
+    if content_length > config.MAX_SAVE_SIZE:
+        return jsonify({"error": "Save too large"}), 413
+
+    data = request.get_data()
+    if not data:
+        return jsonify({"error": "No data received"}), 400
+
+    # Validate it's a valid ZIP
+    try:
+        with zipfile.ZipFile(BytesIO(data), "r") as zf:
+            # Basic validation - just check it's readable
+            zf.testzip()
+    except zipfile.BadZipFile:
+        return jsonify({"error": "Invalid ZIP data"}), 400
+
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+    meta_path = saves_dir / f"{game_id}.json"
+
+    # Backup existing save before overwriting
+    create_backup(game_id)
+
+    # Write save
+    with open(save_path, "wb") as f:
+        f.write(data)
+
+    # Store metadata
+    modified = request.args.get("modified", type=int)
+    if modified:
+        metadata = {"modified_psp": modified}
+        with open(meta_path, "w") as f:
+            json.dump(metadata, f)
+
+    return jsonify({"status": "ok", "hash": calculate_hash(save_path)}), 201
+
+
+@app.route("/saves/<game_id>", methods=["DELETE"])
+@require_api_key
+def delete_save(game_id: str):
+    """Delete a save."""
+    # Validate game_id
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+    meta_path = saves_dir / f"{game_id}.json"
+
+    if not save_path.exists():
+        return jsonify({"error": "Save not found"}), 404
+
+    save_path.unlink()
+    if meta_path.exists():
+        meta_path.unlink()
+
+    return "", 204
+
+
+@app.route("/saves/<game_id>/backups", methods=["GET"])
+@require_api_key
+def get_backups(game_id: str):
+    """List all backups for a save."""
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    backups = list_backups(game_id)
+    return jsonify({"game_id": game_id, "backups": backups})
+
+
+@app.route("/saves/<game_id>/backups/<timestamp>", methods=["GET"])
+@require_api_key
+def download_backup(game_id: str, timestamp: str):
+    """Download a specific backup."""
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    # Validate timestamp format (YYYY-MM-DD_HHMMSS)
+    if not timestamp.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid timestamp"}), 400
+
+    backups_dir = get_backups_dir(game_id)
+    backup_path = backups_dir / f"{timestamp}.zip"
+
+    if not backup_path.exists():
+        return jsonify({"error": "Backup not found"}), 404
+
+    return send_file(
+        backup_path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=f"{game_id}_{timestamp}.zip"
+    )
+
+
+@app.route("/saves/<game_id>/backups/<timestamp>/restore", methods=["POST"])
+@require_api_key
+def restore_backup(game_id: str, timestamp: str):
+    """Restore a backup to be the current save."""
+    if not game_id.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid game ID"}), 400
+
+    if not timestamp.replace("-", "").replace("_", "").isalnum():
+        return jsonify({"error": "Invalid timestamp"}), 400
+
+    backups_dir = get_backups_dir(game_id)
+    backup_path = backups_dir / f"{timestamp}.zip"
+
+    if not backup_path.exists():
+        return jsonify({"error": "Backup not found"}), 404
+
+    saves_dir = get_saves_dir()
+    save_path = saves_dir / f"{game_id}.zip"
+    meta_path = saves_dir / f"{game_id}.json"
+
+    # Backup current save first
+    create_backup(game_id)
+
+    # Restore the backup
+    shutil.copy2(backup_path, save_path)
+
+    # Restore metadata if exists
+    backup_meta_path = backups_dir / f"{timestamp}.json"
+    if backup_meta_path.exists():
+        shutil.copy2(backup_meta_path, meta_path)
+    elif meta_path.exists():
+        meta_path.unlink()
+
+    return jsonify({"status": "ok", "restored": timestamp})
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    """Health check endpoint (no auth required)."""
+    return jsonify({"status": "ok"})
+
+
+if __name__ == "__main__":
+    print(f"SaveData Sync Server")
+    print(f"Saves directory: {config.SAVES_DIR}")
+    print(f"Listening on {config.HOST}:{config.PORT}")
+    print()
+    print("WARNING: Using Flask development server.")
+    print("For production, use: gunicorn -b 0.0.0.0:8080 app:app")
+    print()
+
+    app.run(host=config.HOST, port=config.PORT, debug=False)
