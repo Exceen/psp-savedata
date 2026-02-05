@@ -4,7 +4,7 @@ services:
     container_name: savedata-sync
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "42425:8080"
     environment:
       - SYNC_API_KEY=${SYNC_API_KEY:?Please set SYNC_API_KEY in .env file}
       - SYNC_SAVES_DIR=/data

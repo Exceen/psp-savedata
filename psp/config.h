@@ -3,7 +3,7 @@
 
 // Server configuration - CHANGE THESE
 #define SERVER_HOST "your-raspberry-pi.example.com"
-#define SERVER_PORT 8080
+#define SERVER_PORT 42425
 #define API_KEY "your-secret-api-key-here"
 
 // Paths
