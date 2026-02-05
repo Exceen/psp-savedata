@@ -168,8 +168,8 @@ int ui_show_sync_list(SaveList *list) {
 
         // Header
         ui_set_color(COLOR_GRAY);
-        ui_print(0, 2, "  Action     Game ID          Title");
-        ui_print(0, 3, "  ------     -------          -----");
+        ui_print(0, 2, "  Action     Save");
+        ui_print(0, 3, "  ------     ----");
         ui_set_color(COLOR_WHITE);
 
         // Adjust scroll
@@ -209,13 +209,19 @@ int ui_show_sync_list(SaveList *list) {
             ui_print(2, row, action_str);
 
             ui_set_color(COLOR_WHITE);
-            ui_printf(13, row, "%-16s", entry->game_id);
+            ui_print(13, row, entry->game_id);
 
-            // Truncate title if too long
-            char title_short[32];
-            strncpy(title_short, entry->title, 31);
-            title_short[31] = '\0';
-            ui_print(30, row, title_short);
+            // Only show title if it's different from game_id
+            if (entry->title[0] && strcmp(entry->title, entry->game_id) != 0) {
+                ui_set_color(COLOR_GRAY);
+                ui_print(13 + strlen(entry->game_id) + 1, row, "-");
+                ui_set_color(COLOR_CYAN);
+                // Truncate title if needed
+                char title_short[40];
+                strncpy(title_short, entry->title, 39);
+                title_short[39] = '\0';
+                ui_print(13 + strlen(entry->game_id) + 3, row, title_short);
+            }
         }
 
         // Scroll indicator

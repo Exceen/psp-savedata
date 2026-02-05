@@ -134,7 +134,9 @@ static int parse_sfo_title(const uint8_t *data, uint32_t size, char *title, int 
     uint32_t data_table_start = *(uint32_t*)&data[12];
     uint32_t tables_entries = *(uint32_t*)&data[16];
 
-    // Search for TITLE key
+    // Search for title keys (SAVEDATA_TITLE preferred, fallback to TITLE)
+    const char *found_title = NULL;
+
     for (uint32_t i = 0; i < tables_entries; i++) {
         uint32_t entry_offset = 20 + i * 16;
         if (entry_offset + 16 > size) break;
@@ -146,12 +148,25 @@ static int parse_sfo_title(const uint8_t *data, uint32_t size, char *title, int 
         if (data_table_start + data_offset >= size) continue;
 
         const char *key = (const char*)&data[key_table_start + key_offset];
-        if (strcmp(key, "TITLE") == 0) {
-            const char *value = (const char*)&data[data_table_start + data_offset];
+        const char *value = (const char*)&data[data_table_start + data_offset];
+
+        // SAVEDATA_TITLE is preferred for save data
+        if (strcmp(key, "SAVEDATA_TITLE") == 0) {
             strncpy(title, value, max_len - 1);
             title[max_len - 1] = '\0';
             return 0;
         }
+        // TITLE as fallback
+        if (strcmp(key, "TITLE") == 0) {
+            found_title = value;
+        }
+    }
+
+    // Use TITLE if SAVEDATA_TITLE wasn't found
+    if (found_title) {
+        strncpy(title, found_title, max_len - 1);
+        title[max_len - 1] = '\0';
+        return 0;
     }
 
     return -1;

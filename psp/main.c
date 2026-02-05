@@ -95,7 +95,11 @@ static int do_sync(void) {
     int pending = sync_count_pending(&combined_saves);
     if (pending == 0) {
         ui_clear();
-        ui_print(0, 0, "All saves are in sync!");
+        ui_set_color(COLOR_GREEN);
+        ui_print(0, 2, "All saves are in sync!");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 4, "Local: %d saves", local_saves.count);
+        ui_printf(0, 5, "Remote: %d saves", remote_saves.count);
         ui_status("Press any button to continue");
         ui_wait_button();
         net_shutdown();
