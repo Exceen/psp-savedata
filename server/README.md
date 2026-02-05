@@ -23,22 +23,10 @@ export SYNC_SAVES_DIR="/home/pi/psp-saves"
 export SYNC_PORT=8080
 ```
 
-### Run (Development)
+### Run
 
 ```bash
 python app.py
-```
-
-### Run (Production)
-
-Install gunicorn:
-```bash
-pip install gunicorn
-```
-
-Run:
-```bash
-gunicorn -b 0.0.0.0:8080 -w 2 app:app
 ```
 
 ### Systemd Service

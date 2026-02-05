@@ -400,9 +400,5 @@ if __name__ == "__main__":
     print(f"SaveData Sync Server")
     print(f"Saves directory: {config.SAVES_DIR}")
     print(f"Listening on {config.HOST}:{config.PORT}")
-    print()
-    print("WARNING: Using Flask development server.")
-    print("For production, use: gunicorn -b 0.0.0.0:8080 app:app")
-    print()
 
-    app.run(host=config.HOST, port=config.PORT, debug=False)
+    app.run(host=config.HOST, port=config.PORT, threaded=True)
