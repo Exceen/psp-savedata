@@ -19,6 +19,7 @@
 
 #include "config.h"
 #include "net.h"
+#include "ui.h"
 
 static int net_initialized = 0;
 static int net_modules_loaded = 0;
@@ -84,14 +85,12 @@ static int http_request(const char *method, const char *path,
     // Resolve hostname
     struct in_addr server_addr;
     if (resolve_host(g_config.host, &server_addr) < 0) {
-        pspDebugScreenPrintf("DNS resolve failed\n");
         return NET_ERROR_HTTP;
     }
 
     // Create socket
     sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
-        pspDebugScreenPrintf("Socket failed: %d\n", errno);
         return NET_ERROR_HTTP;
     }
 
@@ -110,7 +109,6 @@ static int http_request(const char *method, const char *path,
     server.sin_addr = server_addr;
 
     if (connect(sock, (struct sockaddr*)&server, sizeof(server)) < 0) {
-        pspDebugScreenPrintf("Connect failed: %d\n", errno);
         close(sock);
         return NET_ERROR_CONNECT;
     }
@@ -147,7 +145,6 @@ static int http_request(const char *method, const char *path,
 
     // Send request headers
     if (send(sock, request, header_len, 0) < 0) {
-        pspDebugScreenPrintf("Send failed\n");
         goto cleanup;
     }
 
@@ -157,7 +154,6 @@ static int http_request(const char *method, const char *path,
         while (sent < body_len) {
             int n = send(sock, body + sent, body_len - sent, 0);
             if (n <= 0) {
-                pspDebugScreenPrintf("Send body failed\n");
                 goto cleanup;
             }
             sent += n;
@@ -181,7 +177,6 @@ static int http_request(const char *method, const char *path,
     }
 
     if (resp_header_len == 0) {
-        pspDebugScreenPrintf("No response\n");
         goto cleanup;
     }
 
@@ -211,7 +206,6 @@ static int http_request(const char *method, const char *path,
     if (response && response_len && content_length > 0) {
         resp_buf = malloc(content_length + 1);
         if (!resp_buf) {
-            pspDebugScreenPrintf("Body malloc failed (%lu)\n", (unsigned long)content_length);
             goto cleanup;
         }
 
@@ -240,10 +234,12 @@ cleanup:
 // Get number of available WiFi connections and display them
 static int list_connections(int selected) {
     int count = 0;
-    pspDebugScreenSetXY(0, 0);
-    pspDebugScreenSetTextColor(0xFFFFFF00);  // Cyan
-    pspDebugScreenPrintf("Select WiFi Network:\n\n");
-    pspDebugScreenSetTextColor(0xFFFFFFFF);  // White
+    int row = 3;
+
+    ui_clear();
+    ui_set_color(COLOR_CYAN);
+    ui_print(0, 0, "Select WiFi Network");
+    ui_set_color(COLOR_WHITE);
 
     for (int i = 1; i <= 10; i++) {
         if (sceUtilityCheckNetParam(i) != 0) continue;
@@ -252,24 +248,25 @@ static int list_connections(int selected) {
         memset(&data, 0, sizeof(data));
         if (sceUtilityGetNetParam(i, PSP_NETPARAM_NAME, &data) == 0) {
             if (i == selected) {
-                pspDebugScreenSetTextColor(0xFF00FF00);  // Green
-                pspDebugScreenPrintf(" > %d: %s\n", i, data.asString);
-                pspDebugScreenSetTextColor(0xFFFFFFFF);
+                ui_set_color(COLOR_GREEN);
+                ui_printf(2, row, "> %s", data.asString);
             } else {
-                pspDebugScreenPrintf("   %d: %s\n", i, data.asString);
+                ui_set_color(COLOR_WHITE);
+                ui_printf(2, row, "  %s", data.asString);
             }
+            row++;
             count++;
         }
     }
 
     if (count == 0) {
-        pspDebugScreenSetTextColor(0xFF0000FF);  // Red
-        pspDebugScreenPrintf("No WiFi connections configured!\n");
-        pspDebugScreenPrintf("Go to PSP Settings > Network Settings\n");
-        pspDebugScreenSetTextColor(0xFFFFFFFF);
+        ui_set_color(COLOR_RED);
+        ui_print(0, 3, "No WiFi connections configured!");
+        ui_set_color(COLOR_WHITE);
+        ui_print(0, 5, "Go to PSP Settings > Network Settings");
     }
 
-    pspDebugScreenPrintf("\n\nUp/Down = Select  |  X = Connect  |  O = Cancel\n");
+    ui_status("UP/DOWN: Select   X: Connect   O: Cancel");
 
     return count;
 }
@@ -300,13 +297,11 @@ int net_select_connection(void) {
 
     int selected = find_first_connection();
     if (selected == 0) {
-        pspDebugScreenClear();
         list_connections(0);
         sceKernelDelayThread(3 * 1000 * 1000);
         return 0;
     }
 
-    pspDebugScreenClear();
     list_connections(selected);
 
     while (1) {
@@ -316,7 +311,6 @@ int net_select_connection(void) {
             int next = find_next_connection(selected, -1);
             if (next != selected) {
                 selected = next;
-                pspDebugScreenClear();
                 list_connections(selected);
             }
         }
@@ -325,7 +319,6 @@ int net_select_connection(void) {
             int next = find_next_connection(selected, 1);
             if (next != selected) {
                 selected = next;
-                pspDebugScreenClear();
                 list_connections(selected);
             }
         }
@@ -344,36 +337,33 @@ int net_select_connection(void) {
     }
 }
 
-// Load network modules - same as your working project
+// Load network modules
 static int load_net_modules(void) {
     if (net_modules_loaded) return 0;
 
-    pspDebugScreenClear();
-    pspDebugScreenSetXY(0, 0);
-    pspDebugScreenPrintf("Loading network modules...\n");
+    ui_clear();
+    ui_set_color(COLOR_CYAN);
+    ui_print(0, 0, "Initializing Network");
+    ui_set_color(COLOR_WHITE);
+
+    ui_print(0, 2, "Loading modules...");
 
     if (sceUtilityLoadModule(PSP_MODULE_NET_COMMON) < 0) {
-        pspDebugScreenPrintf("NET_COMMON failed!\n");
-        sceKernelDelayThread(3 * 1000 * 1000);
+        ui_error("Failed to load network module");
         return NET_ERROR_INIT;
     }
-    pspDebugScreenPrintf("  NET_COMMON loaded\n");
 
     if (sceUtilityLoadModule(PSP_MODULE_NET_INET) < 0) {
-        pspDebugScreenPrintf("NET_INET failed!\n");
-        sceKernelDelayThread(3 * 1000 * 1000);
+        ui_error("Failed to load network module");
         return NET_ERROR_INIT;
     }
-    pspDebugScreenPrintf("  NET_INET loaded\n");
 
     if (pspSdkInetInit() < 0) {
-        pspDebugScreenPrintf("pspSdkInetInit failed!\n");
-        sceKernelDelayThread(3 * 1000 * 1000);
+        ui_error("Failed to initialize network");
         return NET_ERROR_INIT;
     }
-    pspDebugScreenPrintf("  Network stack initialized\n");
 
-    sceKernelDelayThread(500 * 1000);
+    sceKernelDelayThread(300 * 1000);
     net_modules_loaded = 1;
     return 0;
 }
@@ -398,53 +388,56 @@ int net_init(void) {
         strncpy(profileName, data.asString, sizeof(profileName) - 1);
     }
 
-    pspDebugScreenClear();
-    pspDebugScreenSetXY(0, 0);
-    pspDebugScreenPrintf("Connecting to %s...\n", profileName);
+    ui_clear();
+    ui_set_color(COLOR_CYAN);
+    ui_print(0, 0, "Connecting");
+    ui_set_color(COLOR_WHITE);
+    ui_printf(0, 2, "Network: %s", profileName);
+    ui_print(0, 4, "Please wait...");
 
     ret = sceNetApctlConnect(conn);
     if (ret < 0) {
-        pspDebugScreenPrintf("Connection failed: 0x%08X\n", ret);
-        sceKernelDelayThread(2 * 1000 * 1000);
+        ui_error("Connection failed");
         return NET_ERROR_CONNECT;
     }
 
-    // Wait for connection
+    // Wait for connection with progress indicator
     int state = 0;
-    int stateLast = -1;
     int timeout = 0;
+    const char *progress = "|/-\\";
     while (timeout < 200) {  // 200 * 50ms = 10 seconds
         ret = sceNetApctlGetState(&state);
         if (ret < 0) {
-            pspDebugScreenPrintf("\nError: 0x%08X\n", ret);
             sceNetApctlDisconnect();
-            sceKernelDelayThread(2 * 1000 * 1000);
+            ui_error("Connection error");
             return NET_ERROR_CONNECT;
         }
-        if (state != stateLast) {
-            pspDebugScreenPrintf(".");
-            stateLast = state;
-        }
+
+        // Show spinner
+        ui_printf(14, 4, "%c", progress[timeout % 4]);
+
         if (state == 4) break;
         sceKernelDelayThread(50 * 1000);
         timeout++;
     }
 
     if (state != 4) {
-        pspDebugScreenPrintf("\nConnection timeout!\n");
         sceNetApctlDisconnect();
-        sceKernelDelayThread(2 * 1000 * 1000);
+        ui_error("Connection timeout");
         return NET_ERROR_TIMEOUT;
     }
 
-    // Show IP address
+    // Show success with IP
+    ui_set_color(COLOR_GREEN);
+    ui_print(0, 4, "Connected!        ");
+    ui_set_color(COLOR_WHITE);
+
     union SceNetApctlInfo info;
     if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
-        pspDebugScreenPrintf(" Connected!\nIP: %s\n", info.ip);
-    } else {
-        pspDebugScreenPrintf(" Connected!\n");
+        ui_printf(0, 6, "IP: %s", info.ip);
     }
-    sceKernelDelayThread(1 * 1000 * 1000);
+
+    sceKernelDelayThread(800 * 1000);
 
     net_initialized = 1;
     return NET_OK;
@@ -532,35 +525,12 @@ int net_download_save(const char *game_id, uint8_t **buffer, uint32_t *size) {
 
 int net_upload_save(const char *game_id, const uint8_t *buffer, uint32_t size, uint64_t modified) {
     char path[128];
-    uint8_t *response = NULL;
-    uint32_t response_len = 0;
-
     snprintf(path, sizeof(path), "/saves/%s?modified=%llu", game_id, modified);
 
-    int status = http_request("PUT", path, buffer, size, &response, &response_len);
+    int status = http_request("PUT", path, buffer, size, NULL, NULL);
+    if (status < 0) return status;
+    if (status != 200 && status != 201) return status;
 
-    if (status < 0) {
-        pspDebugScreenPrintf("    HTTP error: %d\n", status);
-        if (response) free(response);
-        return status;
-    }
-
-    if (status != 200 && status != 201) {
-        pspDebugScreenPrintf("    Server error %d", status);
-        if (response && response_len > 0) {
-            // Try to show error message (truncate if too long)
-            char err_msg[64];
-            int len = response_len < 60 ? response_len : 60;
-            memcpy(err_msg, response, len);
-            err_msg[len] = '\0';
-            pspDebugScreenPrintf(": %s", err_msg);
-        }
-        pspDebugScreenPrintf("\n");
-        if (response) free(response);
-        return status;  // Return actual HTTP status code
-    }
-
-    if (response) free(response);
     return NET_OK;
 }
 

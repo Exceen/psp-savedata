@@ -7,9 +7,6 @@
 // Populates combined list with action field set
 int sync_compare(SaveList *local, SaveList *remote, SaveList *result);
 
-// Execute a single sync action (upload or download)
-int sync_execute(SaveEntry *entry);
-
 // Execute all pending sync actions in list
 // Calls progress_callback after each item if not NULL
 typedef void (*SyncProgressCallback)(int current, int total, const char *game_id);

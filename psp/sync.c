@@ -1,10 +1,10 @@
 #include <string.h>
 #include <stdlib.h>
-#include <pspdebug.h>
 
 #include "sync.h"
 #include "saves.h"
 #include "net.h"
+#include "ui.h"
 
 int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
     memset(result, 0, sizeof(*result));
@@ -67,7 +67,7 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
     return 0;
 }
 
-int sync_execute(SaveEntry *entry) {
+static int sync_execute(SaveEntry *entry) {
     int ret;
     uint8_t *buffer = NULL;
     uint32_t size = 0;
@@ -76,51 +76,35 @@ int sync_execute(SaveEntry *entry) {
         return 0;
     }
 
-    pspDebugScreenPrintf("Sync: %s\n", entry->game_id);
-
     if (entry->action == SYNC_ACTION_UPLOAD) {
-        pspDebugScreenPrintf("  Packing...\n");
         ret = saves_pack(entry->game_id, &buffer, &size);
         if (ret < 0) {
-            pspDebugScreenPrintf("  Pack failed: %d\n", ret);
             return -100;  // Pack error
         }
-        pspDebugScreenPrintf("  Packed %lu bytes\n", (unsigned long)size);
 
-        pspDebugScreenPrintf("  Uploading...\n");
         ret = net_upload_save(entry->game_id, buffer, size, entry->modified);
         free(buffer);
 
         if (ret == 0) {
-            pspDebugScreenPrintf("  Upload OK\n");
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
-        } else {
-            pspDebugScreenPrintf("  Upload ret: %d\n", ret);
         }
         return ret;
     }
 
     if (entry->action == SYNC_ACTION_DOWNLOAD) {
-        pspDebugScreenPrintf("  Downloading...\n");
         ret = net_download_save(entry->game_id, &buffer, &size);
         if (ret < 0) {
-            pspDebugScreenPrintf("  Download failed: %d\n", ret);
             return ret;
         }
-        pspDebugScreenPrintf("  Downloaded %lu bytes\n", (unsigned long)size);
 
-        pspDebugScreenPrintf("  Unpacking...\n");
         ret = saves_unpack(entry->game_id, buffer, size);
         free(buffer);
 
         if (ret == 0) {
-            pspDebugScreenPrintf("  Unpack OK\n");
             entry->exists_local = 1;
             entry->action = SYNC_ACTION_NONE;
             saves_calc_hash(entry->game_id, entry->hash);
-        } else {
-            pspDebugScreenPrintf("  Unpack failed: %d\n", ret);
         }
         return ret;
     }
@@ -128,8 +112,14 @@ int sync_execute(SaveEntry *entry) {
     return -1;
 }
 
-// Track failed saves (max 32 failures to display)
-#define MAX_FAILURES 32
+// Track failed saves
+#define MAX_FAILURES 20
+
+typedef struct {
+    char game_id[GAME_ID_LEN];
+    int action;
+    int error_code;
+} FailedSave;
 
 int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     int errors = 0;
@@ -137,14 +127,7 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     int current = 0;
     int total = sync_count_pending(list);
 
-    // Track failed game IDs and error codes
-    char failed_ids[MAX_FAILURES][GAME_ID_LEN];
-    int failed_actions[MAX_FAILURES];
-    int failed_codes[MAX_FAILURES];
-
-    pspDebugScreenClear();
-    pspDebugScreenSetXY(0, 0);
-    pspDebugScreenPrintf("Starting sync of %d saves...\n\n", total);
+    FailedSave failed[MAX_FAILURES];
 
     for (int i = 0; i < list->count; i++) {
         SaveEntry *entry = &list->entries[i];
@@ -153,14 +136,20 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 
         current++;
 
+        // Show progress
+        if (callback) {
+            callback(current, total, entry->game_id);
+        }
+
         int action = entry->action;
         int ret = sync_execute(entry);
+
         if (ret < 0 || (ret >= 400 && ret < 600)) {
             if (errors < MAX_FAILURES) {
-                strncpy(failed_ids[errors], entry->game_id, GAME_ID_LEN - 1);
-                failed_ids[errors][GAME_ID_LEN - 1] = '\0';
-                failed_actions[errors] = action;
-                failed_codes[errors] = ret;
+                strncpy(failed[errors].game_id, entry->game_id, GAME_ID_LEN - 1);
+                failed[errors].game_id[GAME_ID_LEN - 1] = '\0';
+                failed[errors].action = action;
+                failed[errors].error_code = ret;
             }
             errors++;
         } else {
@@ -168,22 +157,35 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
         }
     }
 
-    pspDebugScreenPrintf("\n========================================\n");
-    pspDebugScreenPrintf("Sync complete: %d OK, %d failed\n", success, errors);
+    // Show results screen
+    ui_clear();
 
-    if (errors > 0) {
-        pspDebugScreenPrintf("\nFailed saves:\n");
+    if (errors == 0) {
+        ui_set_color(COLOR_GREEN);
+        ui_print(0, 1, "Sync completed successfully!");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 3, "Synced %d saves", success);
+    } else {
+        ui_set_color(COLOR_YELLOW);
+        ui_print(0, 1, "Sync completed with errors");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 3, "Success: %d   Failed: %d", success, errors);
+
+        ui_set_color(COLOR_RED);
+        ui_print(0, 5, "Failed:");
+        ui_set_color(COLOR_WHITE);
+
         int display_count = errors < MAX_FAILURES ? errors : MAX_FAILURES;
-        for (int i = 0; i < display_count; i++) {
-            const char *action_str = failed_actions[i] == SYNC_ACTION_UPLOAD ? "UP" : "DL";
-            pspDebugScreenPrintf("  [%s] %s (err:%d)\n", action_str, failed_ids[i], failed_codes[i]);
+        for (int i = 0; i < display_count && i < 15; i++) {
+            const char *action_str = failed[i].action == SYNC_ACTION_UPLOAD ? "UP" : "DL";
+            ui_printf(0, 6 + i, "  [%s] %s (err:%d)", action_str, failed[i].game_id, failed[i].error_code);
         }
-        if (errors > MAX_FAILURES) {
-            pspDebugScreenPrintf("  ... and %d more\n", errors - MAX_FAILURES);
+        if (errors > 15) {
+            ui_printf(0, 21, "  ... and %d more", errors - 15);
         }
     }
 
-    pspDebugScreenPrintf("\nPress any button...\n");
+    ui_status("Press any button to continue");
 
     return errors > 0 ? -errors : 0;
 }

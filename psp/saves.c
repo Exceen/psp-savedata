@@ -456,8 +456,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     char filepath[512];
     SceIoDirent dir;
 
-    pspDebugScreenPrintf("    pack: %s\n", game_id);
-
     snprintf(dirpath, sizeof(dirpath), "%s/%s", SAVEDATA_PATH, game_id);
 
     // First pass: calculate total size needed and count files
@@ -467,11 +465,8 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     memset(&dir, 0, sizeof(dir));
     SceUID dfd = sceIoDopen(dirpath);
     if (dfd < 0) {
-        pspDebugScreenPrintf("    can't open: %s (err:%d)\n", dirpath, dfd);
         return -1;
     }
-
-    pspDebugScreenPrintf("    pack: counting files\n");
 
     while (sceIoDread(dfd, &dir) > 0) {
         if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
@@ -485,10 +480,7 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     }
     sceIoDclose(dfd);
 
-    pspDebugScreenPrintf("    pack: %d files, %lu bytes\n", file_count, (unsigned long)total_size);
-
     if (file_count == 0) {
-        pspDebugScreenPrintf("    pack: no files!\n");
         return -1;
     }
 
@@ -497,7 +489,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     // Allocate buffer
     *buffer = malloc(total_size);
     if (!*buffer) {
-        pspDebugScreenPrintf("    pack: malloc buffer failed\n");
         return -1;
     }
 
@@ -505,10 +496,9 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     uint32_t *offsets = malloc(file_count * sizeof(uint32_t));
     uint32_t *crcs = malloc(file_count * sizeof(uint32_t));
     uint32_t *file_sizes = malloc(file_count * sizeof(uint32_t));
-    char *names_buf = malloc(file_count * 256);  // Fixed buffer for names
+    char *names_buf = malloc(file_count * 256);
 
     if (!offsets || !crcs || !file_sizes || !names_buf) {
-        pspDebugScreenPrintf("    pack: malloc arrays failed\n");
         free(*buffer);
         *buffer = NULL;
         if (offsets) free(offsets);
@@ -517,8 +507,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         if (names_buf) free(names_buf);
         return -1;
     }
-
-    pspDebugScreenPrintf("    pack: writing files\n");
 
     uint8_t *ptr = *buffer;
     int idx = 0;
@@ -541,11 +529,8 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         // Read file
         snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, dir.d_name);
 
-        pspDebugScreenPrintf("      file: %s (%lu)\n", dir.d_name, (unsigned long)file_sizes[idx]);
-
         SceUID fd = sceIoOpen(filepath, PSP_O_RDONLY, 0);
         if (fd < 0) {
-            pspDebugScreenPrintf("      open failed\n");
             memset(&dir, 0, sizeof(dir));
             continue;
         }
@@ -554,14 +539,12 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         if (file_sizes[idx] > 0) {
             file_data = malloc(file_sizes[idx]);
             if (!file_data) {
-                pspDebugScreenPrintf("      malloc failed\n");
                 sceIoClose(fd);
                 memset(&dir, 0, sizeof(dir));
                 continue;
             }
             int bytes_read = sceIoRead(fd, file_data, file_sizes[idx]);
             if (bytes_read < 0) {
-                pspDebugScreenPrintf("      read failed: %d\n", bytes_read);
                 free(file_data);
                 sceIoClose(fd);
                 memset(&dir, 0, sizeof(dir));
@@ -600,8 +583,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         memset(&dir, 0, sizeof(dir));
     }
     sceIoDclose(dfd);
-
-    pspDebugScreenPrintf("    pack: central dir\n");
 
     // Write central directory
     uint32_t central_start = ptr - *buffer;
