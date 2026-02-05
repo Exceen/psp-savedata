@@ -1,7 +1,7 @@
 services:
   savedata-sync:
     build: .
-    container_name: savedata-sync
+    container_name: psp-savedata-sync
     restart: unless-stopped
     ports:
       - "42425:8080"
