@@ -43,7 +43,7 @@ MenuOption ui_main_menu(void);
 int ui_show_sync_list(SaveList *list);
 
 // Show sync progress
-void ui_show_progress(int current, int total, const char *game_id, const char *title);
+void ui_show_progress(int current, int total, const char *game_id, const char *title, const char *phase);
 
 // Wait for any button press
 void ui_wait_button(void);

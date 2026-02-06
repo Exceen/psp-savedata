@@ -8,8 +8,9 @@
 int sync_compare(SaveList *local, SaveList *remote, SaveList *result);
 
 // Execute all pending sync actions in list
-// Calls progress_callback after each item if not NULL
-typedef void (*SyncProgressCallback)(int current, int total, const char *game_id, const char *title);
+// Calls progress_callback at each phase if not NULL
+// Phase: "Packing", "Uploading", "Downloading", "Unpacking"
+typedef void (*SyncProgressCallback)(int current, int total, const char *game_id, const char *title, const char *phase);
 int sync_execute_all(SaveList *list, SyncProgressCallback callback);
 
 // Count entries with pending actions

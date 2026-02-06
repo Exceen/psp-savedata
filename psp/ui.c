@@ -262,7 +262,7 @@ int ui_show_sync_list(SaveList *list) {
     }
 }
 
-void ui_show_progress(int current, int total, const char *game_id, const char *title) {
+void ui_show_progress(int current, int total, const char *game_id, const char *title, const char *phase) {
     ui_clear();
     ui_set_color(COLOR_CYAN);
     ui_print(0, 0, "Syncing...");
@@ -288,9 +288,18 @@ void ui_show_progress(int current, int total, const char *game_id, const char *t
     ui_printf(0, 6, "Current: %s", game_id);
 
     // Show title if available and different from game_id
+    int title_row = 7;
     if (title && title[0] && strcmp(title, game_id) != 0) {
         ui_set_color(COLOR_CYAN);
         ui_printf(0, 7, "         %s", title);
+        ui_set_color(COLOR_WHITE);
+        title_row = 8;
+    }
+
+    // Show current phase
+    if (phase && phase[0]) {
+        ui_set_color(COLOR_YELLOW);
+        ui_printf(0, title_row + 1, "Status:  %s...", phase);
         ui_set_color(COLOR_WHITE);
     }
 

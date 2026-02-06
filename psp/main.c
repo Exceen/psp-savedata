@@ -45,8 +45,8 @@ int setup_callbacks(void) {
     return thid;
 }
 
-static void progress_callback(int current, int total, const char *game_id, const char *title) {
-    ui_show_progress(current, total, game_id, title);
+static void progress_callback(int current, int total, const char *game_id, const char *title, const char *phase) {
+    ui_show_progress(current, total, game_id, title, phase);
 }
 
 static int do_sync(void) {

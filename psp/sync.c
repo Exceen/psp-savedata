@@ -75,7 +75,7 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
     return 0;
 }
 
-static int sync_execute(SaveEntry *entry) {
+static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCallback callback) {
     int ret;
     uint8_t *buffer = NULL;
     uint32_t size = 0;
@@ -85,11 +85,19 @@ static int sync_execute(SaveEntry *entry) {
     }
 
     if (entry->action == SYNC_ACTION_UPLOAD) {
+        // Phase 1: Packing
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Packing");
+        }
         ret = saves_pack(entry->game_id, &buffer, &size);
         if (ret < 0) {
             return -100;  // Pack error
         }
 
+        // Phase 2: Uploading
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Uploading");
+        }
         ret = net_upload_save(entry->game_id, buffer, size, entry->modified);
         free(buffer);
 
@@ -101,11 +109,19 @@ static int sync_execute(SaveEntry *entry) {
     }
 
     if (entry->action == SYNC_ACTION_DOWNLOAD) {
+        // Phase 1: Downloading
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Downloading");
+        }
         ret = net_download_save(entry->game_id, &buffer, &size);
         if (ret < 0) {
             return ret;
         }
 
+        // Phase 2: Unpacking
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Unpacking");
+        }
         ret = saves_unpack(entry->game_id, buffer, size);
         free(buffer);
 
@@ -144,13 +160,8 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 
         current++;
 
-        // Show progress
-        if (callback) {
-            callback(current, total, entry->game_id, entry->title);
-        }
-
         int action = entry->action;
-        int ret = sync_execute(entry);
+        int ret = sync_execute(entry, current, total, callback);
 
         if (ret < 0 || (ret >= 400 && ret < 600)) {
             if (errors < MAX_FAILURES) {
