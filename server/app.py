@@ -142,6 +142,8 @@ def calculate_hash(save_path: Path) -> str:
                     continue  # Skip directories
                 # Hash filename (just the basename, not path)
                 basename = name.split('/')[-1] if '/' in name else name
+                if basename.startswith('.'):
+                    continue  # Skip hidden files
                 sha256.update(basename.encode('utf-8'))
                 # Hash file content
                 sha256.update(zf.read(name))

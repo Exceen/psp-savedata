@@ -600,7 +600,7 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     }
 
     while (sceIoDread(dfd, &dir) > 0) {
-        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+        if (FIO_S_ISDIR(dir.d_stat.st_mode) || dir.d_name[0] == '.') {
             memset(&dir, 0, sizeof(dir));
             continue;
         }
@@ -647,7 +647,7 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     dfd = sceIoDopen(dirpath);
 
     while (sceIoDread(dfd, &dir) > 0 && idx < file_count) {
-        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+        if (FIO_S_ISDIR(dir.d_stat.st_mode) || dir.d_name[0] == '.') {
             memset(&dir, 0, sizeof(dir));
             continue;
         }
