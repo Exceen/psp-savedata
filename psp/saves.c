@@ -162,16 +162,22 @@ int saves_scan_local(SaveList *list) {
     SceIoDirent dir;
 
     memset(list, 0, sizeof(*list));
+    memset(&dir, 0, sizeof(dir));
 
     SceUID dfd = sceIoDopen(SAVEDATA_PATH);
-    if (dfd < 0) return -1;
+    if (dfd < 0) {
+        // Directory doesn't exist - return empty list (not an error)
+        return 0;
+    }
 
     while (sceIoDread(dfd, &dir) > 0 && list->count < MAX_SAVES) {
-        if (!(dir.d_stat.st_attr & FIO_SO_IFDIR)) continue;
+        // Check if it's a directory using FIO_S_IFDIR
+        if (!FIO_S_ISDIR(dir.d_stat.st_mode)) continue;
         if (dir.d_name[0] == '.') continue;
 
         SaveEntry *entry = &list->entries[list->count];
         strncpy(entry->game_id, dir.d_name, GAME_ID_LEN - 1);
+        entry->game_id[GAME_ID_LEN - 1] = '\0';
         entry->exists_local = 1;
         entry->exists_remote = 0;
         entry->action = SYNC_ACTION_NONE;
@@ -180,12 +186,13 @@ int saves_scan_local(SaveList *list) {
         saves_get_title(entry->game_id, entry->title, TITLE_LEN);
         if (!entry->title[0]) {
             strncpy(entry->title, entry->game_id, TITLE_LEN - 1);
+            entry->title[TITLE_LEN - 1] = '\0';
         }
 
         // Calculate hash
         saves_calc_hash(entry->game_id, entry->hash);
 
-        // Get modification time and size
+        // Get modification time
         entry->modified = saves_get_mtime(entry->game_id);
 
         // Calculate total size
@@ -193,16 +200,19 @@ int saves_scan_local(SaveList *list) {
         SceUID sfd = sceIoDopen(path);
         if (sfd >= 0) {
             SceIoDirent sdir;
+            memset(&sdir, 0, sizeof(sdir));
             entry->size = 0;
             while (sceIoDread(sfd, &sdir) > 0) {
-                if (!(sdir.d_stat.st_attr & FIO_SO_IFDIR)) {
+                if (!FIO_S_ISDIR(sdir.d_stat.st_mode)) {
                     entry->size += sdir.d_stat.st_size;
                 }
+                memset(&sdir, 0, sizeof(sdir));
             }
             sceIoDclose(sfd);
         }
 
         list->count++;
+        memset(&dir, 0, sizeof(dir));
     }
 
     sceIoDclose(dfd);
@@ -218,6 +228,11 @@ SaveEntry* saves_find(SaveList *list, const char *game_id) {
     return NULL;
 }
 
+// Simple string comparison for qsort
+static int cmp_strings(const void *a, const void *b) {
+    return strcmp(*(const char **)a, *(const char **)b);
+}
+
 int saves_calc_hash(const char *game_id, char *hash_out) {
     char path[256];
     char filepath[512];
@@ -226,19 +241,65 @@ int saves_calc_hash(const char *game_id, char *hash_out) {
     uint8_t hash[32];
     uint8_t buffer[4096];
 
-    sha256_init(&ctx);
+    memset(&dir, 0, sizeof(dir));
 
     snprintf(path, sizeof(path), "%s/%s", SAVEDATA_PATH, game_id);
     SceUID dfd = sceIoDopen(path);
-    if (dfd < 0) return -1;
+    if (dfd < 0) {
+        hash_out[0] = '\0';
+        return -1;
+    }
 
+    // First pass: count files and collect names
+    int file_count = 0;
     while (sceIoDread(dfd, &dir) > 0) {
-        if (dir.d_stat.st_attr & FIO_SO_IFDIR) continue;
+        if (!FIO_S_ISDIR(dir.d_stat.st_mode)) {
+            file_count++;
+        }
+        memset(&dir, 0, sizeof(dir));
+    }
+    sceIoDclose(dfd);
 
+    if (file_count == 0) {
+        hash_out[0] = '\0';
+        return -1;
+    }
+
+    // Allocate array for filenames
+    char *names_buf = malloc(file_count * 256);
+    char **names = malloc(file_count * sizeof(char*));
+    if (!names_buf || !names) {
+        if (names_buf) free(names_buf);
+        if (names) free(names);
+        hash_out[0] = '\0';
+        return -1;
+    }
+
+    // Second pass: collect filenames
+    memset(&dir, 0, sizeof(dir));
+    dfd = sceIoDopen(path);
+    int idx = 0;
+    while (sceIoDread(dfd, &dir) > 0 && idx < file_count) {
+        if (!FIO_S_ISDIR(dir.d_stat.st_mode)) {
+            names[idx] = names_buf + idx * 256;
+            strncpy(names[idx], dir.d_name, 255);
+            names[idx][255] = '\0';
+            idx++;
+        }
+        memset(&dir, 0, sizeof(dir));
+    }
+    sceIoDclose(dfd);
+
+    // Sort filenames alphabetically for consistent hashing
+    qsort(names, idx, sizeof(char*), cmp_strings);
+
+    // Now hash in sorted order
+    sha256_init(&ctx);
+    for (int i = 0; i < idx; i++) {
         // Include filename in hash
-        sha256_update(&ctx, (uint8_t*)dir.d_name, strlen(dir.d_name));
+        sha256_update(&ctx, (uint8_t*)names[i], strlen(names[i]));
 
-        snprintf(filepath, sizeof(filepath), "%s/%s", path, dir.d_name);
+        snprintf(filepath, sizeof(filepath), "%s/%s", path, names[i]);
         SceUID fd = sceIoOpen(filepath, PSP_O_RDONLY, 0);
         if (fd >= 0) {
             int bytes;
@@ -249,7 +310,8 @@ int saves_calc_hash(const char *game_id, char *hash_out) {
         }
     }
 
-    sceIoDclose(dfd);
+    free(names_buf);
+    free(names);
 
     sha256_final(&ctx, hash);
 
@@ -290,24 +352,32 @@ uint64_t saves_get_mtime(const char *game_id) {
     SceIoDirent dir;
     uint64_t newest = 0;
 
+    memset(&dir, 0, sizeof(dir));
     snprintf(path, sizeof(path), "%s/%s", SAVEDATA_PATH, game_id);
     SceUID dfd = sceIoDopen(path);
     if (dfd < 0) return 0;
 
     while (sceIoDread(dfd, &dir) > 0) {
-        if (dir.d_stat.st_attr & FIO_SO_IFDIR) continue;
+        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+            memset(&dir, 0, sizeof(dir));
+            continue;
+        }
 
         // Convert ScePspDateTime to unix timestamp (approximate)
+        ScePspDateTime *mtime = &dir.d_stat.sce_st_mtime;
         uint64_t ts = 0;
-        ts = dir.d_stat.st_mtime.year - 1970;
-        ts = ts * 365 * 24 * 60 * 60;  // Rough approximation
-        ts += dir.d_stat.st_mtime.month * 30 * 24 * 60 * 60;
-        ts += dir.d_stat.st_mtime.day * 24 * 60 * 60;
-        ts += dir.d_stat.st_mtime.hour * 60 * 60;
-        ts += dir.d_stat.st_mtime.minute * 60;
-        ts += dir.d_stat.st_mtime.second;
+        if (mtime->year >= 1970) {
+            ts = mtime->year - 1970;
+            ts = ts * 365 * 24 * 60 * 60;  // Rough approximation
+            ts += mtime->month * 30 * 24 * 60 * 60;
+            ts += mtime->day * 24 * 60 * 60;
+            ts += mtime->hour * 60 * 60;
+            ts += mtime->minute * 60;
+            ts += mtime->second;
+        }
 
         if (ts > newest) newest = ts;
+        memset(&dir, 0, sizeof(dir));
     }
 
     sceIoDclose(dfd);
@@ -371,72 +441,122 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     char filepath[512];
     SceIoDirent dir;
 
+    pspDebugScreenPrintf("    pack: start\n");
+
     snprintf(dirpath, sizeof(dirpath), "%s/%s", SAVEDATA_PATH, game_id);
 
-    // First pass: calculate total size needed
+    // First pass: calculate total size needed and count files
     uint32_t total_size = 0;
     int file_count = 0;
 
+    memset(&dir, 0, sizeof(dir));
     SceUID dfd = sceIoDopen(dirpath);
-    if (dfd < 0) return -1;
+    if (dfd < 0) {
+        pspDebugScreenPrintf("    pack: can't open dir\n");
+        return -1;
+    }
+
+    pspDebugScreenPrintf("    pack: counting files\n");
 
     while (sceIoDread(dfd, &dir) > 0) {
-        if (dir.d_stat.st_attr & FIO_SO_IFDIR) continue;
+        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+            memset(&dir, 0, sizeof(dir));
+            continue;
+        }
         total_size += sizeof(ZipLocalHeader) + strlen(dir.d_name) + dir.d_stat.st_size;
         total_size += sizeof(ZipCentralHeader) + strlen(dir.d_name);
         file_count++;
+        memset(&dir, 0, sizeof(dir));
     }
     sceIoDclose(dfd);
+
+    pspDebugScreenPrintf("    pack: %d files, %lu bytes\n", file_count, (unsigned long)total_size);
+
+    if (file_count == 0) {
+        pspDebugScreenPrintf("    pack: no files!\n");
+        return -1;
+    }
 
     total_size += sizeof(ZipEndCentral);
 
     // Allocate buffer
     *buffer = malloc(total_size);
-    if (!*buffer) return -1;
-
-    uint8_t *ptr = *buffer;
-    uint32_t central_start = 0;
-    uint32_t *offsets = malloc(file_count * sizeof(uint32_t));
-    char **names = malloc(file_count * sizeof(char*));
-    uint32_t *crcs = malloc(file_count * sizeof(uint32_t));
-    uint32_t *sizes = malloc(file_count * sizeof(uint32_t));
-
-    if (!offsets || !names || !crcs || !sizes) {
-        free(*buffer);
-        *buffer = NULL;
-        if (offsets) free(offsets);
-        if (names) free(names);
-        if (crcs) free(crcs);
-        if (sizes) free(sizes);
+    if (!*buffer) {
+        pspDebugScreenPrintf("    pack: malloc buffer failed\n");
         return -1;
     }
 
-    // Second pass: write local headers and file data
-    dfd = sceIoDopen(dirpath);
+    // Allocate tracking arrays
+    uint32_t *offsets = malloc(file_count * sizeof(uint32_t));
+    uint32_t *crcs = malloc(file_count * sizeof(uint32_t));
+    uint32_t *file_sizes = malloc(file_count * sizeof(uint32_t));
+    char *names_buf = malloc(file_count * 256);  // Fixed buffer for names
+
+    if (!offsets || !crcs || !file_sizes || !names_buf) {
+        pspDebugScreenPrintf("    pack: malloc arrays failed\n");
+        free(*buffer);
+        *buffer = NULL;
+        if (offsets) free(offsets);
+        if (crcs) free(crcs);
+        if (file_sizes) free(file_sizes);
+        if (names_buf) free(names_buf);
+        return -1;
+    }
+
+    pspDebugScreenPrintf("    pack: writing files\n");
+
+    uint8_t *ptr = *buffer;
     int idx = 0;
 
+    // Second pass: write local headers and file data
+    memset(&dir, 0, sizeof(dir));
+    dfd = sceIoDopen(dirpath);
+
     while (sceIoDread(dfd, &dir) > 0 && idx < file_count) {
-        if (dir.d_stat.st_attr & FIO_SO_IFDIR) continue;
+        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+            memset(&dir, 0, sizeof(dir));
+            continue;
+        }
 
         offsets[idx] = ptr - *buffer;
-        names[idx] = strdup(dir.d_name);
-        sizes[idx] = dir.d_stat.st_size;
+        strncpy(names_buf + idx * 256, dir.d_name, 255);
+        names_buf[idx * 256 + 255] = '\0';
+        file_sizes[idx] = dir.d_stat.st_size;
 
         // Read file
         snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, dir.d_name);
-        SceUID fd = sceIoOpen(filepath, PSP_O_RDONLY, 0);
-        if (fd < 0) continue;
 
-        uint8_t *file_data = malloc(dir.d_stat.st_size);
-        if (!file_data) {
-            sceIoClose(fd);
+        pspDebugScreenPrintf("      file: %s (%lu)\n", dir.d_name, (unsigned long)file_sizes[idx]);
+
+        SceUID fd = sceIoOpen(filepath, PSP_O_RDONLY, 0);
+        if (fd < 0) {
+            pspDebugScreenPrintf("      open failed\n");
+            memset(&dir, 0, sizeof(dir));
             continue;
         }
-        sceIoRead(fd, file_data, dir.d_stat.st_size);
+
+        uint8_t *file_data = NULL;
+        if (file_sizes[idx] > 0) {
+            file_data = malloc(file_sizes[idx]);
+            if (!file_data) {
+                pspDebugScreenPrintf("      malloc failed\n");
+                sceIoClose(fd);
+                memset(&dir, 0, sizeof(dir));
+                continue;
+            }
+            int bytes_read = sceIoRead(fd, file_data, file_sizes[idx]);
+            if (bytes_read < 0) {
+                pspDebugScreenPrintf("      read failed: %d\n", bytes_read);
+                free(file_data);
+                sceIoClose(fd);
+                memset(&dir, 0, sizeof(dir));
+                continue;
+            }
+        }
         sceIoClose(fd);
 
         // Calculate CRC32
-        crcs[idx] = crc32(0, file_data, dir.d_stat.st_size);
+        crcs[idx] = crc32(0, file_data, file_sizes[idx]);
 
         // Write local header
         ZipLocalHeader *lh = (ZipLocalHeader*)ptr;
@@ -447,8 +567,8 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         lh->mod_time = 0;
         lh->mod_date = 0;
         lh->crc32 = crcs[idx];
-        lh->compressed_size = sizes[idx];
-        lh->uncompressed_size = sizes[idx];
+        lh->compressed_size = file_sizes[idx];
+        lh->uncompressed_size = file_sizes[idx];
         lh->filename_len = strlen(dir.d_name);
         lh->extra_len = 0;
         ptr += sizeof(ZipLocalHeader);
@@ -456,17 +576,24 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         memcpy(ptr, dir.d_name, strlen(dir.d_name));
         ptr += strlen(dir.d_name);
 
-        memcpy(ptr, file_data, dir.d_stat.st_size);
-        ptr += dir.d_stat.st_size;
-
-        free(file_data);
+        if (file_data && file_sizes[idx] > 0) {
+            memcpy(ptr, file_data, file_sizes[idx]);
+            ptr += file_sizes[idx];
+            free(file_data);
+        }
         idx++;
+        memset(&dir, 0, sizeof(dir));
     }
     sceIoDclose(dfd);
 
+    pspDebugScreenPrintf("    pack: central dir\n");
+
     // Write central directory
-    central_start = ptr - *buffer;
+    uint32_t central_start = ptr - *buffer;
     for (int i = 0; i < idx; i++) {
+        char *name = names_buf + i * 256;
+        int name_len = strlen(name);
+
         ZipCentralHeader *ch = (ZipCentralHeader*)ptr;
         ch->signature = ZIP_CENTRAL_HEADER_SIG;
         ch->version_made = 10;
@@ -476,9 +603,9 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         ch->mod_time = 0;
         ch->mod_date = 0;
         ch->crc32 = crcs[i];
-        ch->compressed_size = sizes[i];
-        ch->uncompressed_size = sizes[i];
-        ch->filename_len = strlen(names[i]);
+        ch->compressed_size = file_sizes[i];
+        ch->uncompressed_size = file_sizes[i];
+        ch->filename_len = name_len;
         ch->extra_len = 0;
         ch->comment_len = 0;
         ch->disk_start = 0;
@@ -487,10 +614,8 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
         ch->local_header_offset = offsets[i];
         ptr += sizeof(ZipCentralHeader);
 
-        memcpy(ptr, names[i], strlen(names[i]));
-        ptr += strlen(names[i]);
-
-        free(names[i]);
+        memcpy(ptr, name, name_len);
+        ptr += name_len;
     }
 
     // Write end of central directory
@@ -507,10 +632,12 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
 
     *size = ptr - *buffer;
 
+    pspDebugScreenPrintf("    pack: done, %lu bytes\n", (unsigned long)*size);
+
     free(offsets);
-    free(names);
     free(crcs);
-    free(sizes);
+    free(file_sizes);
+    free(names_buf);
 
     return 0;
 }

@@ -3,6 +3,9 @@
 
 #include "types.h"
 
+// Let user select WiFi connection, returns connection index or 0 if cancelled
+int net_select_connection(void);
+
 // Initialize networking and connect to WiFi
 int net_init(void);
 

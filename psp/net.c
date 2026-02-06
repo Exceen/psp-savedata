@@ -2,19 +2,29 @@
 #include <pspnet.h>
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
-#include <psphttp.h>
+#include <pspnet_resolver.h>
 #include <psputility.h>
+#include <pspctrl.h>
+#include <pspdebug.h>
+#include <pspsdk.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <errno.h>
 
 #include "config.h"
 #include "net.h"
 
 static int net_initialized = 0;
-static int http_template = -1;
+static int net_modules_loaded = 0;
+static int selected_connection = 0;
 
-// Simple JSON parser helpers (minimal, assumes well-formed JSON from our server)
+// Simple JSON parser helpers
 static char* json_find_key(const char *json, const char *key) {
     char search[128];
     snprintf(search, sizeof(search), "\"%s\"", key);
@@ -45,62 +55,378 @@ static int64_t json_get_int(const char *json, const char *key) {
     return strtoll(pos, NULL, 10);
 }
 
+// Resolve hostname to IP address
+static int resolve_host(const char *hostname, struct in_addr *addr) {
+    // First try as IP address
+    if (inet_aton(hostname, addr)) {
+        return 0;
+    }
+
+    // Try DNS resolution
+    struct hostent *host = gethostbyname(hostname);
+    if (host && host->h_addr_list[0]) {
+        memcpy(addr, host->h_addr_list[0], sizeof(*addr));
+        return 0;
+    }
+
+    return -1;
+}
+
+// Simple HTTP request using raw sockets
+static int http_request(const char *method, const char *path,
+                        const uint8_t *body, uint32_t body_len,
+                        uint8_t **response, uint32_t *response_len) {
+    int sock = -1;
+    int ret = NET_ERROR_HTTP;
+    char *request = NULL;
+    uint8_t *resp_buf = NULL;
+
+    // Resolve hostname
+    struct in_addr server_addr;
+    if (resolve_host(g_config.host, &server_addr) < 0) {
+        pspDebugScreenPrintf("DNS resolve failed\n");
+        return NET_ERROR_HTTP;
+    }
+
+    // Create socket
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        pspDebugScreenPrintf("Socket failed: %d\n", errno);
+        return NET_ERROR_HTTP;
+    }
+
+    // Set timeout
+    struct timeval tv;
+    tv.tv_sec = HTTP_TIMEOUT;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    // Connect
+    struct sockaddr_in server;
+    memset(&server, 0, sizeof(server));
+    server.sin_family = AF_INET;
+    server.sin_port = htons(g_config.port);
+    server.sin_addr = server_addr;
+
+    if (connect(sock, (struct sockaddr*)&server, sizeof(server)) < 0) {
+        pspDebugScreenPrintf("Connect failed: %d\n", errno);
+        close(sock);
+        return NET_ERROR_CONNECT;
+    }
+
+    // Build HTTP request
+    int request_size = 512 + strlen(path) + strlen(g_config.api_key) + body_len;
+    request = malloc(request_size);
+    if (!request) {
+        close(sock);
+        return NET_ERROR_HTTP;
+    }
+
+    int header_len;
+    if (body && body_len > 0) {
+        header_len = snprintf(request, request_size,
+            "%s %s HTTP/1.1\r\n"
+            "Host: %s:%d\r\n"
+            "X-API-Key: %s\r\n"
+            "Content-Type: application/octet-stream\r\n"
+            "Content-Length: %u\r\n"
+            "Connection: close\r\n"
+            "\r\n",
+            method, path, g_config.host, g_config.port,
+            g_config.api_key, body_len);
+    } else {
+        header_len = snprintf(request, request_size,
+            "%s %s HTTP/1.1\r\n"
+            "Host: %s:%d\r\n"
+            "X-API-Key: %s\r\n"
+            "Connection: close\r\n"
+            "\r\n",
+            method, path, g_config.host, g_config.port, g_config.api_key);
+    }
+
+    // Send request headers
+    if (send(sock, request, header_len, 0) < 0) {
+        pspDebugScreenPrintf("Send failed\n");
+        goto cleanup;
+    }
+
+    // Send body if present
+    if (body && body_len > 0) {
+        uint32_t sent = 0;
+        while (sent < body_len) {
+            int n = send(sock, body + sent, body_len - sent, 0);
+            if (n <= 0) {
+                pspDebugScreenPrintf("Send body failed\n");
+                goto cleanup;
+            }
+            sent += n;
+        }
+    }
+
+    // Read response
+    resp_buf = malloc(HTTP_BUFFER_SIZE);
+    if (!resp_buf) {
+        goto cleanup;
+    }
+
+    uint32_t total_read = 0;
+    int bytes;
+    while ((bytes = recv(sock, resp_buf + total_read, HTTP_BUFFER_SIZE - total_read - 1, 0)) > 0) {
+        total_read += bytes;
+        if (total_read >= HTTP_BUFFER_SIZE - 1) break;
+    }
+    resp_buf[total_read] = '\0';
+
+    if (total_read == 0) {
+        pspDebugScreenPrintf("No response\n");
+        goto cleanup;
+    }
+
+    // Parse HTTP status code
+    int status_code = 0;
+    if (strncmp((char*)resp_buf, "HTTP/", 5) == 0) {
+        char *status_str = strchr((char*)resp_buf, ' ');
+        if (status_str) {
+            status_code = atoi(status_str + 1);
+        }
+    }
+
+    if (status_code == 401 || status_code == 403) {
+        ret = NET_ERROR_AUTH;
+        goto cleanup;
+    }
+
+    // Find body (after \r\n\r\n)
+    char *body_start = strstr((char*)resp_buf, "\r\n\r\n");
+    if (body_start && response && response_len) {
+        body_start += 4;
+        uint32_t body_size = total_read - (body_start - (char*)resp_buf);
+        *response = malloc(body_size + 1);
+        if (*response) {
+            memcpy(*response, body_start, body_size);
+            (*response)[body_size] = '\0';
+            *response_len = body_size;
+        }
+    }
+
+    ret = status_code;
+
+cleanup:
+    if (request) free(request);
+    if (resp_buf) free(resp_buf);
+    if (sock >= 0) close(sock);
+    return ret;
+}
+
+// Get number of available WiFi connections and display them
+static int list_connections(int selected) {
+    int count = 0;
+    pspDebugScreenSetXY(0, 0);
+    pspDebugScreenSetTextColor(0xFFFFFF00);  // Cyan
+    pspDebugScreenPrintf("Select WiFi Network:\n\n");
+    pspDebugScreenSetTextColor(0xFFFFFFFF);  // White
+
+    for (int i = 1; i <= 10; i++) {
+        if (sceUtilityCheckNetParam(i) != 0) continue;
+
+        netData data;
+        memset(&data, 0, sizeof(data));
+        if (sceUtilityGetNetParam(i, PSP_NETPARAM_NAME, &data) == 0) {
+            if (i == selected) {
+                pspDebugScreenSetTextColor(0xFF00FF00);  // Green
+                pspDebugScreenPrintf(" > %d: %s\n", i, data.asString);
+                pspDebugScreenSetTextColor(0xFFFFFFFF);
+            } else {
+                pspDebugScreenPrintf("   %d: %s\n", i, data.asString);
+            }
+            count++;
+        }
+    }
+
+    if (count == 0) {
+        pspDebugScreenSetTextColor(0xFF0000FF);  // Red
+        pspDebugScreenPrintf("No WiFi connections configured!\n");
+        pspDebugScreenPrintf("Go to PSP Settings > Network Settings\n");
+        pspDebugScreenSetTextColor(0xFFFFFFFF);
+    }
+
+    pspDebugScreenPrintf("\n\nUp/Down = Select  |  X = Connect  |  O = Cancel\n");
+
+    return count;
+}
+
+// Find next/previous valid connection
+static int find_next_connection(int current, int direction) {
+    int i = current + direction;
+    while (i >= 1 && i <= 10) {
+        if (sceUtilityCheckNetParam(i) == 0) return i;
+        i += direction;
+    }
+    return current;
+}
+
+// Find first valid connection
+static int find_first_connection(void) {
+    for (int i = 1; i <= 10; i++) {
+        if (sceUtilityCheckNetParam(i) == 0) return i;
+    }
+    return 0;
+}
+
+// Let user choose a WiFi connection
+int net_select_connection(void) {
+    SceCtrlData ctrl, ctrl_old;
+    memset(&ctrl, 0, sizeof(ctrl));
+    memset(&ctrl_old, 0, sizeof(ctrl_old));
+
+    int selected = find_first_connection();
+    if (selected == 0) {
+        pspDebugScreenClear();
+        list_connections(0);
+        sceKernelDelayThread(3 * 1000 * 1000);
+        return 0;
+    }
+
+    pspDebugScreenClear();
+    list_connections(selected);
+
+    while (1) {
+        sceCtrlReadBufferPositive(&ctrl, 1);
+
+        if ((ctrl.Buttons & PSP_CTRL_UP) && !(ctrl_old.Buttons & PSP_CTRL_UP)) {
+            int next = find_next_connection(selected, -1);
+            if (next != selected) {
+                selected = next;
+                pspDebugScreenClear();
+                list_connections(selected);
+            }
+        }
+
+        if ((ctrl.Buttons & PSP_CTRL_DOWN) && !(ctrl_old.Buttons & PSP_CTRL_DOWN)) {
+            int next = find_next_connection(selected, 1);
+            if (next != selected) {
+                selected = next;
+                pspDebugScreenClear();
+                list_connections(selected);
+            }
+        }
+
+        if ((ctrl.Buttons & PSP_CTRL_CROSS) && !(ctrl_old.Buttons & PSP_CTRL_CROSS)) {
+            selected_connection = selected;
+            return selected;
+        }
+
+        if ((ctrl.Buttons & PSP_CTRL_CIRCLE) && !(ctrl_old.Buttons & PSP_CTRL_CIRCLE)) {
+            return 0;
+        }
+
+        ctrl_old = ctrl;
+        sceKernelDelayThread(50 * 1000);
+    }
+}
+
+// Load network modules - same as your working project
+static int load_net_modules(void) {
+    if (net_modules_loaded) return 0;
+
+    pspDebugScreenClear();
+    pspDebugScreenSetXY(0, 0);
+    pspDebugScreenPrintf("Loading network modules...\n");
+
+    if (sceUtilityLoadModule(PSP_MODULE_NET_COMMON) < 0) {
+        pspDebugScreenPrintf("NET_COMMON failed!\n");
+        sceKernelDelayThread(3 * 1000 * 1000);
+        return NET_ERROR_INIT;
+    }
+    pspDebugScreenPrintf("  NET_COMMON loaded\n");
+
+    if (sceUtilityLoadModule(PSP_MODULE_NET_INET) < 0) {
+        pspDebugScreenPrintf("NET_INET failed!\n");
+        sceKernelDelayThread(3 * 1000 * 1000);
+        return NET_ERROR_INIT;
+    }
+    pspDebugScreenPrintf("  NET_INET loaded\n");
+
+    if (pspSdkInetInit() < 0) {
+        pspDebugScreenPrintf("pspSdkInetInit failed!\n");
+        sceKernelDelayThread(3 * 1000 * 1000);
+        return NET_ERROR_INIT;
+    }
+    pspDebugScreenPrintf("  Network stack initialized\n");
+
+    sceKernelDelayThread(500 * 1000);
+    net_modules_loaded = 1;
+    return 0;
+}
+
 int net_init(void) {
     int ret;
 
     if (net_initialized) return 0;
 
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
-    if (ret < 0 && ret != 0x80111102) return NET_ERROR_INIT;  // Already loaded is OK
+    ret = load_net_modules();
+    if (ret < 0) return ret;
 
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
-    if (ret < 0 && ret != 0x80111102) return NET_ERROR_INIT;
+    // Let user select WiFi connection
+    int conn = net_select_connection();
+    if (conn == 0) return NET_ERROR_CONNECT;
 
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_PARSEURI);
-    if (ret < 0 && ret != 0x80111102) return NET_ERROR_INIT;
+    // Get connection name for display
+    netData data;
+    char profileName[64] = "Unknown";
+    memset(&data, 0, sizeof(data));
+    if (sceUtilityGetNetParam(conn, PSP_NETPARAM_NAME, &data) == 0) {
+        strncpy(profileName, data.asString, sizeof(profileName) - 1);
+    }
 
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_PARSEHTTP);
-    if (ret < 0 && ret != 0x80111102) return NET_ERROR_INIT;
+    pspDebugScreenClear();
+    pspDebugScreenSetXY(0, 0);
+    pspDebugScreenPrintf("Connecting to %s...\n", profileName);
 
-    ret = sceUtilityLoadNetModule(PSP_NET_MODULE_HTTP);
-    if (ret < 0 && ret != 0x80111102) return NET_ERROR_INIT;
-
-    ret = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024);
-    if (ret < 0) return NET_ERROR_INIT;
-
-    ret = sceNetInetInit();
-    if (ret < 0) return NET_ERROR_INIT;
-
-    ret = sceNetApctlInit(0x8000, 48);
-    if (ret < 0) return NET_ERROR_INIT;
-
-    // Connect to first available access point (connection 1)
-    ret = sceNetApctlConnect(1);
-    if (ret < 0) return NET_ERROR_CONNECT;
+    ret = sceNetApctlConnect(conn);
+    if (ret < 0) {
+        pspDebugScreenPrintf("Connection failed: 0x%08X\n", ret);
+        sceKernelDelayThread(2 * 1000 * 1000);
+        return NET_ERROR_CONNECT;
+    }
 
     // Wait for connection
     int state = 0;
+    int stateLast = -1;
     int timeout = 0;
-    while (timeout < 30) {
+    while (timeout < 200) {  // 200 * 50ms = 10 seconds
         ret = sceNetApctlGetState(&state);
-        if (ret < 0) return NET_ERROR_CONNECT;
-        if (state == 4) break;  // Connected
-        sceKernelDelayThread(1000 * 1000);  // 1 second
+        if (ret < 0) {
+            pspDebugScreenPrintf("\nError: 0x%08X\n", ret);
+            sceNetApctlDisconnect();
+            sceKernelDelayThread(2 * 1000 * 1000);
+            return NET_ERROR_CONNECT;
+        }
+        if (state != stateLast) {
+            pspDebugScreenPrintf(".");
+            stateLast = state;
+        }
+        if (state == 4) break;
+        sceKernelDelayThread(50 * 1000);
         timeout++;
     }
 
-    if (state != 4) return NET_ERROR_TIMEOUT;
+    if (state != 4) {
+        pspDebugScreenPrintf("\nConnection timeout!\n");
+        sceNetApctlDisconnect();
+        sceKernelDelayThread(2 * 1000 * 1000);
+        return NET_ERROR_TIMEOUT;
+    }
 
-    // Initialize HTTP
-    ret = sceHttpInit(256 * 1024);
-    if (ret < 0) return NET_ERROR_HTTP;
-
-    http_template = sceHttpCreateTemplate("SaveDataSync/1.0", 1, 1);
-    if (http_template < 0) return NET_ERROR_HTTP;
-
-    sceHttpSetResolveTimeOut(http_template, HTTP_TIMEOUT * 1000 * 1000);
-    sceHttpSetRecvTimeOut(http_template, HTTP_TIMEOUT * 1000 * 1000);
-    sceHttpSetSendTimeOut(http_template, HTTP_TIMEOUT * 1000 * 1000);
+    // Show IP address
+    union SceNetApctlInfo info;
+    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
+        pspDebugScreenPrintf(" Connected!\nIP: %s\n", info.ip);
+    } else {
+        pspDebugScreenPrintf(" Connected!\n");
+    }
+    sceKernelDelayThread(1 * 1000 * 1000);
 
     net_initialized = 1;
     return NET_OK;
@@ -108,18 +434,7 @@ int net_init(void) {
 
 void net_shutdown(void) {
     if (!net_initialized) return;
-
-    if (http_template >= 0) {
-        sceHttpDeleteTemplate(http_template);
-        http_template = -1;
-    }
-
-    sceHttpEnd();
     sceNetApctlDisconnect();
-    sceNetApctlTerm();
-    sceNetInetTerm();
-    sceNetTerm();
-
     net_initialized = 0;
 }
 
@@ -128,112 +443,6 @@ int net_is_connected(void) {
     int state = 0;
     sceNetApctlGetState(&state);
     return state == 4;
-}
-
-static int http_request(const char *method, const char *path,
-                        const uint8_t *body, uint32_t body_len,
-                        uint8_t **response, uint32_t *response_len) {
-    char url[512];
-    snprintf(url, sizeof(url), "http://%s:%d%s", SERVER_HOST, SERVER_PORT, path);
-
-    int conn = sceHttpCreateConnectionWithURL(http_template, url, 0);
-    if (conn < 0) return NET_ERROR_HTTP;
-
-    int req = sceHttpCreateRequestWithURL(conn,
-        strcmp(method, "GET") == 0 ? PSP_HTTP_METHOD_GET :
-        strcmp(method, "PUT") == 0 ? PSP_HTTP_METHOD_PUT :
-        strcmp(method, "DELETE") == 0 ? PSP_HTTP_METHOD_DELETE :
-        PSP_HTTP_METHOD_POST,
-        url, body_len);
-    if (req < 0) {
-        sceHttpDeleteConnection(conn);
-        return NET_ERROR_HTTP;
-    }
-
-    // Add API key header
-    sceHttpAddExtraHeader(req, "X-API-Key", API_KEY, 0);
-
-    if (body && body_len > 0) {
-        sceHttpAddExtraHeader(req, "Content-Type", "application/octet-stream", 0);
-    }
-
-    int ret = sceHttpSendRequest(req, (void*)body, body_len);
-    if (ret < 0) {
-        sceHttpDeleteRequest(req);
-        sceHttpDeleteConnection(conn);
-        return NET_ERROR_HTTP;
-    }
-
-    unsigned int status_code;
-    ret = sceHttpGetStatusCode(req, &status_code);
-    if (ret < 0) {
-        sceHttpDeleteRequest(req);
-        sceHttpDeleteConnection(conn);
-        return NET_ERROR_HTTP;
-    }
-
-    if (status_code == 401 || status_code == 403) {
-        sceHttpDeleteRequest(req);
-        sceHttpDeleteConnection(conn);
-        return NET_ERROR_AUTH;
-    }
-
-    // Read response if requested
-    if (response && response_len) {
-        uint64_t content_length = 0;
-        sceHttpGetContentLength(req, &content_length);
-
-        // Allocate buffer (with reasonable max)
-        if (content_length == 0 || content_length > 16 * 1024 * 1024) {
-            content_length = HTTP_BUFFER_SIZE;  // Default/max buffer
-        }
-
-        *response = malloc((size_t)content_length + 1);
-        if (!*response) {
-            sceHttpDeleteRequest(req);
-            sceHttpDeleteConnection(conn);
-            return NET_ERROR_HTTP;
-        }
-
-        uint32_t total_read = 0;
-        while (1) {
-            uint8_t buf[4096];
-            int read = sceHttpReadData(req, buf, sizeof(buf));
-            if (read < 0) {
-                free(*response);
-                *response = NULL;
-                sceHttpDeleteRequest(req);
-                sceHttpDeleteConnection(conn);
-                return NET_ERROR_HTTP;
-            }
-            if (read == 0) break;
-
-            if (total_read + read > content_length) {
-                // Reallocate if needed
-                content_length = total_read + read + HTTP_BUFFER_SIZE;
-                uint8_t *new_buf = realloc(*response, (size_t)content_length + 1);
-                if (!new_buf) {
-                    free(*response);
-                    *response = NULL;
-                    sceHttpDeleteRequest(req);
-                    sceHttpDeleteConnection(conn);
-                    return NET_ERROR_HTTP;
-                }
-                *response = new_buf;
-            }
-
-            memcpy(*response + total_read, buf, read);
-            total_read += read;
-        }
-
-        (*response)[total_read] = '\0';
-        *response_len = total_read;
-    }
-
-    sceHttpDeleteRequest(req);
-    sceHttpDeleteConnection(conn);
-
-    return (int)status_code;
 }
 
 int net_fetch_saves(SaveList *list) {
@@ -247,7 +456,6 @@ int net_fetch_saves(SaveList *list) {
         return NET_ERROR_HTTP;
     }
 
-    // Parse JSON response
     memset(list, 0, sizeof(*list));
 
     char *json = (char*)response;
@@ -257,14 +465,12 @@ int net_fetch_saves(SaveList *list) {
         return NET_ERROR_HTTP;
     }
 
-    // Find array start
     char *arr_start = strchr(saves_array, '[');
     if (!arr_start) {
         free(response);
         return NET_ERROR_HTTP;
     }
 
-    // Parse each save entry
     char *entry = arr_start;
     while ((entry = strchr(entry, '{')) != NULL && list->count < MAX_SAVES) {
         SaveEntry *save = &list->entries[list->count];

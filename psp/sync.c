@@ -1,5 +1,6 @@
 #include <string.h>
 #include <stdlib.h>
+#include <pspdebug.h>
 
 #include "sync.h"
 #include "saves.h"
@@ -75,34 +76,51 @@ int sync_execute(SaveEntry *entry) {
         return 0;
     }
 
-    if (entry->action == SYNC_ACTION_UPLOAD) {
-        // Pack local save and upload
-        ret = saves_pack(entry->game_id, &buffer, &size);
-        if (ret < 0) return ret;
+    pspDebugScreenPrintf("Sync: %s\n", entry->game_id);
 
+    if (entry->action == SYNC_ACTION_UPLOAD) {
+        pspDebugScreenPrintf("  Packing...\n");
+        ret = saves_pack(entry->game_id, &buffer, &size);
+        if (ret < 0) {
+            pspDebugScreenPrintf("  Pack failed: %d\n", ret);
+            return ret;
+        }
+        pspDebugScreenPrintf("  Packed %lu bytes\n", (unsigned long)size);
+
+        pspDebugScreenPrintf("  Uploading...\n");
         ret = net_upload_save(entry->game_id, buffer, size, entry->modified);
         free(buffer);
 
         if (ret == 0) {
+            pspDebugScreenPrintf("  Upload OK\n");
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
+        } else {
+            pspDebugScreenPrintf("  Upload failed: %d\n", ret);
         }
         return ret;
     }
 
     if (entry->action == SYNC_ACTION_DOWNLOAD) {
-        // Download and unpack
+        pspDebugScreenPrintf("  Downloading...\n");
         ret = net_download_save(entry->game_id, &buffer, &size);
-        if (ret < 0) return ret;
+        if (ret < 0) {
+            pspDebugScreenPrintf("  Download failed: %d\n", ret);
+            return ret;
+        }
+        pspDebugScreenPrintf("  Downloaded %lu bytes\n", (unsigned long)size);
 
+        pspDebugScreenPrintf("  Unpacking...\n");
         ret = saves_unpack(entry->game_id, buffer, size);
         free(buffer);
 
         if (ret == 0) {
+            pspDebugScreenPrintf("  Unpack OK\n");
             entry->exists_local = 1;
             entry->action = SYNC_ACTION_NONE;
-            // Recalculate hash
             saves_calc_hash(entry->game_id, entry->hash);
+        } else {
+            pspDebugScreenPrintf("  Unpack failed: %d\n", ret);
         }
         return ret;
     }
@@ -110,10 +128,22 @@ int sync_execute(SaveEntry *entry) {
     return -1;
 }
 
+// Track failed saves (max 32 failures to display)
+#define MAX_FAILURES 32
+
 int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     int errors = 0;
+    int success = 0;
     int current = 0;
     int total = sync_count_pending(list);
+
+    // Track failed game IDs
+    char failed_ids[MAX_FAILURES][GAME_ID_LEN];
+    int failed_actions[MAX_FAILURES];  // Store action type for display
+
+    pspDebugScreenClear();
+    pspDebugScreenSetXY(0, 0);
+    pspDebugScreenPrintf("Starting sync of %d saves...\n\n", total);
 
     for (int i = 0; i < list->count; i++) {
         SaveEntry *entry = &list->entries[i];
@@ -121,15 +151,37 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
         if (entry->action == SYNC_ACTION_NONE) continue;
 
         current++;
-        if (callback) {
-            callback(current, total, entry->game_id);
-        }
 
+        int action = entry->action;
         int ret = sync_execute(entry);
         if (ret < 0) {
+            if (errors < MAX_FAILURES) {
+                strncpy(failed_ids[errors], entry->game_id, GAME_ID_LEN - 1);
+                failed_ids[errors][GAME_ID_LEN - 1] = '\0';
+                failed_actions[errors] = action;
+            }
             errors++;
+        } else {
+            success++;
         }
     }
+
+    pspDebugScreenPrintf("\n========================================\n");
+    pspDebugScreenPrintf("Sync complete: %d OK, %d failed\n", success, errors);
+
+    if (errors > 0) {
+        pspDebugScreenPrintf("\nFailed saves:\n");
+        int display_count = errors < MAX_FAILURES ? errors : MAX_FAILURES;
+        for (int i = 0; i < display_count; i++) {
+            const char *action_str = failed_actions[i] == SYNC_ACTION_UPLOAD ? "UP" : "DL";
+            pspDebugScreenPrintf("  [%s] %s\n", action_str, failed_ids[i]);
+        }
+        if (errors > MAX_FAILURES) {
+            pspDebugScreenPrintf("  ... and %d more\n", errors - MAX_FAILURES);
+        }
+    }
+
+    pspDebugScreenPrintf("\nPress any button...\n");
 
     return errors > 0 ? -errors : 0;
 }

@@ -1,10 +1,8 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-// Server configuration - CHANGE THESE
-#define SERVER_HOST "your-raspberry-pi.example.com"
-#define SERVER_PORT 42425
-#define API_KEY "your-secret-api-key-here"
+// Config file path
+#define CONFIG_FILE_PATH "ms0:/savedata-sync.conf"
 
 // Paths
 #define SAVEDATA_PATH "ms0:/PSP/SAVEDATA"
@@ -16,5 +14,21 @@
 // UI
 #define SCREEN_WIDTH 480
 #define SCREEN_HEIGHT 272
+
+// Runtime config (loaded from file)
+#define MAX_HOST_LEN 128
+#define MAX_KEY_LEN 128
+
+typedef struct {
+    char host[MAX_HOST_LEN];
+    int port;
+    char api_key[MAX_KEY_LEN];
+    int loaded;
+} AppConfig;
+
+extern AppConfig g_config;
+
+// Load config from file, returns 0 on success
+int config_load(void);
 
 #endif

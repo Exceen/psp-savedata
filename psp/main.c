@@ -17,6 +17,11 @@ PSP_HEAP_SIZE_KB(-1024);
 
 static int running = 1;
 
+// Static allocation to avoid stack overflow (SaveList is ~60KB each)
+static SaveList local_saves;
+static SaveList remote_saves;
+static SaveList combined_saves;
+
 int exit_callback(int arg1, int arg2, void *common) {
     (void)arg1; (void)arg2; (void)common;
     running = 0;
@@ -45,15 +50,17 @@ static void progress_callback(int current, int total, const char *game_id) {
 }
 
 static int do_sync(void) {
-    SaveList local = {0};
-    SaveList remote = {0};
-    SaveList combined = {0};
     int ret;
+
+    // Clear static lists
+    memset(&local_saves, 0, sizeof(local_saves));
+    memset(&remote_saves, 0, sizeof(remote_saves));
+    memset(&combined_saves, 0, sizeof(combined_saves));
 
     ui_clear();
     ui_status("Scanning local saves...");
 
-    ret = saves_scan_local(&local);
+    ret = saves_scan_local(&local_saves);
     if (ret < 0) {
         ui_error("Failed to scan local saves");
         return ret;
@@ -69,7 +76,7 @@ static int do_sync(void) {
 
     ui_status("Fetching remote saves...");
 
-    ret = net_fetch_saves(&remote);
+    ret = net_fetch_saves(&remote_saves);
     if (ret < 0) {
         ui_error("Failed to fetch saves from server");
         net_shutdown();
@@ -78,14 +85,14 @@ static int do_sync(void) {
 
     ui_status("Comparing saves...");
 
-    ret = sync_compare(&local, &remote, &combined);
+    ret = sync_compare(&local_saves, &remote_saves, &combined_saves);
     if (ret < 0) {
         ui_error("Failed to compare saves");
         net_shutdown();
         return ret;
     }
 
-    int pending = sync_count_pending(&combined);
+    int pending = sync_count_pending(&combined_saves);
     if (pending == 0) {
         ui_clear();
         ui_print(0, 0, "All saves are in sync!");
@@ -96,7 +103,7 @@ static int do_sync(void) {
     }
 
     // Show list and let user confirm
-    ret = ui_show_sync_list(&combined);
+    ret = ui_show_sync_list(&combined_saves);
     if (ret == 0) {
         // User cancelled
         net_shutdown();
@@ -105,7 +112,7 @@ static int do_sync(void) {
 
     // Execute sync
     ui_clear();
-    ret = sync_execute_all(&combined, progress_callback);
+    ret = sync_execute_all(&combined_saves, progress_callback);
 
     net_shutdown();
 
@@ -132,7 +139,23 @@ int main(void) {
 
     ui_clear();
     ui_print(0, 0, "SaveData Sync v1.0");
-    ui_print(0, 2, "Synchronize your PSP saves with your server");
+
+    // Load config from memory stick
+    if (config_load() < 0) {
+        ui_set_color(COLOR_RED);
+        ui_print(0, 2, "Config file not found or invalid!");
+        ui_set_color(COLOR_WHITE);
+        ui_print(0, 4, "Create ms0:/savedata-sync.conf with:");
+        ui_print(0, 6, "  host=your-server.com");
+        ui_print(0, 7, "  port=42425");
+        ui_print(0, 8, "  api_key=your-api-key");
+        ui_status("Press any button to exit");
+        ui_wait_button();
+        sceKernelExitGame();
+        return 1;
+    }
+
+    ui_printf(0, 2, "Server: %s:%d", g_config.host, g_config.port);
 
     while (running) {
         MenuOption opt = ui_main_menu();
@@ -145,8 +168,10 @@ int main(void) {
             case MENU_SETTINGS:
                 ui_clear();
                 ui_print(0, 0, "Settings");
-                ui_print(0, 2, "Server: " SERVER_HOST);
-                ui_printf(0, 3, "Port: %d", SERVER_PORT);
+                ui_printf(0, 2, "Server: %s", g_config.host);
+                ui_printf(0, 3, "Port: %d", g_config.port);
+                ui_printf(0, 4, "API Key: %.8s...", g_config.api_key);
+                ui_print(0, 6, "Config: ms0:/savedata-sync.conf");
                 ui_status("Press any button to go back");
                 ui_wait_button();
                 break;

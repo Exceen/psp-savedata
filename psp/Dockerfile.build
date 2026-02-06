@@ -1,0 +1,6 @@
+FROM pspdev/pspdev:latest
+
+WORKDIR /src
+COPY . .
+
+CMD ["make", "clean", "all"]

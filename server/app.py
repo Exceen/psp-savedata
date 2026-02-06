@@ -21,6 +21,15 @@ import config
 app = Flask(__name__)
 
 
+@app.before_request
+def handle_method_override():
+    """Handle X-HTTP-Method-Override header for clients that don't support PUT/DELETE."""
+    if request.method == "POST":
+        override = request.headers.get("X-HTTP-Method-Override", "").upper()
+        if override in ("PUT", "DELETE"):
+            request.environ["REQUEST_METHOD"] = override
+
+
 def get_saves_dir() -> Path:
     """Get and ensure saves directory exists."""
     path = Path(config.SAVES_DIR)
@@ -115,15 +124,30 @@ def require_api_key(f):
 
 
 def calculate_hash(save_path: Path) -> str:
-    """Calculate SHA256 hash of a save (ZIP file)."""
+    """Calculate SHA256 hash of save contents (matching PSP algorithm).
+
+    PSP calculates hash by hashing each filename + file content.
+    We must do the same to get matching hashes.
+    """
     if not save_path.exists():
         return ""
 
-    sha256 = hashlib.sha256()
-    with open(save_path, "rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            sha256.update(chunk)
-    return sha256.hexdigest()
+    try:
+        sha256 = hashlib.sha256()
+        with zipfile.ZipFile(save_path, "r") as zf:
+            # Sort filenames for consistent ordering (PSP reads in directory order)
+            # PSP skips directories, so we do too
+            for name in sorted(zf.namelist()):
+                if name.endswith('/'):
+                    continue  # Skip directories
+                # Hash filename (just the basename, not path)
+                basename = name.split('/')[-1] if '/' in name else name
+                sha256.update(basename.encode('utf-8'))
+                # Hash file content
+                sha256.update(zf.read(name))
+        return sha256.hexdigest()
+    except (zipfile.BadZipFile, IOError):
+        return ""
 
 
 def get_save_metadata(game_id: str) -> dict | None:
