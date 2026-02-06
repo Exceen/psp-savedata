@@ -12,7 +12,8 @@ typedef enum {
     SYNC_ACTION_NONE = 0,
     SYNC_ACTION_UPLOAD,
     SYNC_ACTION_DOWNLOAD,
-    SYNC_ACTION_CONFLICT
+    SYNC_ACTION_CONFLICT,
+    SYNC_ACTION_SKIP
 } SyncAction;
 
 typedef struct {

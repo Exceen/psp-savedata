@@ -18,9 +18,6 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size);
 // Unpack ZIP buffer to save directory
 int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size);
 
-// Get title from PARAM.SFO
-int saves_get_title(const char *game_id, char *title_out, int max_len);
-
 // Get modification time of save (newest file in directory)
 uint64_t saves_get_mtime(const char *game_id);
 

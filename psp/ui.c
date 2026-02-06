@@ -138,19 +138,27 @@ int ui_show_sync_list(SaveList *list) {
     int selected = 0;
     int scroll_offset = 0;
     const int visible_rows = 20;
-    int pending_count = 0;
+    int display_count = 0;  // Items to display (actions != NONE)
+    int sync_count = 0;     // Items to actually sync (UPLOAD/DOWNLOAD)
+    int skip_count = 0;     // Items to skip
 
-    // Count pending items
+    // Count items
     for (int i = 0; i < list->count; i++) {
-        if (list->entries[i].action != SYNC_ACTION_NONE) {
-            pending_count++;
+        SyncAction action = list->entries[i].action;
+        if (action != SYNC_ACTION_NONE) {
+            display_count++;
+            if (action == SYNC_ACTION_SKIP) {
+                skip_count++;
+            } else {
+                sync_count++;
+            }
         }
     }
 
-    if (pending_count == 0) return 0;
+    if (display_count == 0) return 0;
 
-    // Build filtered list of only items with pending actions
-    int *indices = malloc(pending_count * sizeof(int));
+    // Build filtered list of only items with actions to show
+    int *indices = malloc(display_count * sizeof(int));
     if (!indices) return -1;
 
     int idx = 0;
@@ -163,7 +171,11 @@ int ui_show_sync_list(SaveList *list) {
     while (1) {
         ui_clear();
         ui_set_color(COLOR_CYAN);
-        ui_printf(0, 0, "Saves to sync: %d", pending_count);
+        if (skip_count > 0) {
+            ui_printf(0, 0, "Saves to sync: %d  (skipped: %d)", sync_count, skip_count);
+        } else {
+            ui_printf(0, 0, "Saves to sync: %d", sync_count);
+        }
         ui_set_color(COLOR_WHITE);
 
         // Header
@@ -177,7 +189,7 @@ int ui_show_sync_list(SaveList *list) {
         if (selected >= scroll_offset + visible_rows) scroll_offset = selected - visible_rows + 1;
 
         // Draw items
-        for (int i = 0; i < visible_rows && scroll_offset + i < pending_count; i++) {
+        for (int i = 0; i < visible_rows && scroll_offset + i < display_count; i++) {
             int list_idx = indices[scroll_offset + i];
             SaveEntry *entry = &list->entries[list_idx];
             int row = 4 + i;
@@ -225,10 +237,10 @@ int ui_show_sync_list(SaveList *list) {
         }
 
         // Scroll indicator
-        if (pending_count > visible_rows) {
+        if (display_count > visible_rows) {
             ui_set_color(COLOR_GRAY);
             if (scroll_offset > 0) ui_print(66, 4, "^");
-            if (scroll_offset + visible_rows < pending_count) ui_print(66, 4 + visible_rows - 1, "v");
+            if (scroll_offset + visible_rows < display_count) ui_print(66, 4 + visible_rows - 1, "v");
         }
 
         ui_set_color(COLOR_GRAY);
@@ -239,10 +251,10 @@ int ui_show_sync_list(SaveList *list) {
         if (btn & BTN_UP) {
             if (selected > 0) selected--;
         } else if (btn & BTN_DOWN) {
-            if (selected < pending_count - 1) selected++;
+            if (selected < display_count - 1) selected++;
         } else if (btn & BTN_CROSS) {
             free(indices);
-            return pending_count;
+            return display_count;
         } else if (btn & BTN_CIRCLE) {
             free(indices);
             return 0;

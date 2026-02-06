@@ -15,7 +15,10 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
         memcpy(entry, &local->entries[i], sizeof(SaveEntry));
         entry->exists_local = 1;
         entry->exists_remote = 0;
-        entry->action = SYNC_ACTION_NONE;
+        // Preserve SKIP action, otherwise set to NONE
+        if (entry->action != SYNC_ACTION_SKIP) {
+            entry->action = SYNC_ACTION_NONE;
+        }
         result->count++;
     }
 
@@ -27,6 +30,11 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
         if (local_entry) {
             // Exists in both - check if different
             local_entry->exists_remote = 1;
+
+            // Don't modify entries marked as SKIP
+            if (local_entry->action == SYNC_ACTION_SKIP) {
+                continue;
+            }
 
             if (strcmp(local_entry->hash, remote_entry->hash) != 0) {
                 // Different! Compare timestamps (newest wins)
@@ -56,10 +64,10 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
         }
     }
 
-    // Mark local-only saves for upload
+    // Mark local-only saves for upload (but not SKIP entries)
     for (int i = 0; i < result->count; i++) {
         SaveEntry *entry = &result->entries[i];
-        if (entry->exists_local && !entry->exists_remote) {
+        if (entry->exists_local && !entry->exists_remote && entry->action != SYNC_ACTION_SKIP) {
             entry->action = SYNC_ACTION_UPLOAD;
         }
     }
@@ -72,7 +80,7 @@ static int sync_execute(SaveEntry *entry) {
     uint8_t *buffer = NULL;
     uint32_t size = 0;
 
-    if (entry->action == SYNC_ACTION_NONE) {
+    if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP) {
         return 0;
     }
 
@@ -132,7 +140,7 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     for (int i = 0; i < list->count; i++) {
         SaveEntry *entry = &list->entries[i];
 
-        if (entry->action == SYNC_ACTION_NONE) continue;
+        if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP) continue;
 
         current++;
 
@@ -193,7 +201,8 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 int sync_count_pending(SaveList *list) {
     int count = 0;
     for (int i = 0; i < list->count; i++) {
-        if (list->entries[i].action != SYNC_ACTION_NONE) {
+        SyncAction action = list->entries[i].action;
+        if (action != SYNC_ACTION_NONE && action != SYNC_ACTION_SKIP) {
             count++;
         }
     }

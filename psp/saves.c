@@ -8,6 +8,123 @@
 #include "config.h"
 #include "saves.h"
 
+// ============================================================================
+// Sync rules - override default sync/skip behavior per game_id
+// File format: Y|GAME_ID|Title or N|GAME_ID|Title (Y=sync, N=skip, Title optional)
+// ============================================================================
+
+#define RULES_FILE "ms0:/savedata-sync-rules.txt"
+#define MAX_RULES 512
+
+typedef struct {
+    char game_id[GAME_ID_LEN];
+    char title[TITLE_LEN];
+    int sync;  // 1 = sync (Y), 0 = skip (N)
+} SyncRule;
+
+static SyncRule rules[MAX_RULES];
+static int rules_count = 0;
+static int rules_dirty = 0;
+
+static void rules_load(void) {
+    rules_count = 0;
+
+    SceUID fd = sceIoOpen(RULES_FILE, PSP_O_RDONLY, 0);
+    if (fd < 0) return;
+
+    char line[512];
+    int line_pos = 0;
+    char ch;
+
+    while (sceIoRead(fd, &ch, 1) == 1 && rules_count < MAX_RULES) {
+        if (ch == '\n' || ch == '\r') {
+            if (line_pos > 0) {
+                line[line_pos] = '\0';
+
+                // Skip comment lines
+                if (line[0] == '#') {
+                    line_pos = 0;
+                    continue;
+                }
+
+                // Parse: Y|game_id or Y|game_id|title
+                if (line_pos >= 3 && line[1] == '|') {
+                    SyncRule *r = &rules[rules_count];
+                    r->sync = (line[0] == 'Y' || line[0] == 'y') ? 1 : 0;
+                    r->title[0] = '\0';
+
+                    // Find second | for title
+                    char *title_start = strchr(&line[2], '|');
+                    if (title_start) {
+                        *title_start = '\0';
+                        title_start++;
+                        strncpy(r->title, title_start, TITLE_LEN - 1);
+                        r->title[TITLE_LEN - 1] = '\0';
+                    }
+
+                    strncpy(r->game_id, &line[2], GAME_ID_LEN - 1);
+                    r->game_id[GAME_ID_LEN - 1] = '\0';
+                    rules_count++;
+                }
+            }
+            line_pos = 0;
+        } else if (line_pos < 511) {
+            line[line_pos++] = ch;
+        }
+    }
+
+    sceIoClose(fd);
+}
+
+static void rules_save(void) {
+    if (!rules_dirty) return;
+
+    SceUID fd = sceIoOpen(RULES_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return;
+
+    // Write header comment
+    const char *header = "# Sync rules: Y=sync, N=skip\n# Format: Y|GAME_ID|Title (title is optional)\n";
+    sceIoWrite(fd, header, strlen(header));
+
+    char line[512];
+    for (int i = 0; i < rules_count; i++) {
+        SyncRule *r = &rules[i];
+        int len;
+        if (r->title[0]) {
+            len = snprintf(line, sizeof(line), "%c|%s|%s\n", r->sync ? 'Y' : 'N', r->game_id, r->title);
+        } else {
+            len = snprintf(line, sizeof(line), "%c|%s|\n", r->sync ? 'Y' : 'N', r->game_id);
+        }
+        sceIoWrite(fd, line, len);
+    }
+
+    sceIoClose(fd);
+    rules_dirty = 0;
+}
+
+// Returns pointer to rule if found, NULL otherwise
+static SyncRule* rules_find(const char *game_id) {
+    for (int i = 0; i < rules_count; i++) {
+        if (strcmp(rules[i].game_id, game_id) == 0) {
+            return &rules[i];
+        }
+    }
+    return NULL;
+}
+
+static void rules_add(const char *game_id, int sync) {
+    if (rules_count >= MAX_RULES) return;
+
+    SyncRule *r = &rules[rules_count++];
+    strncpy(r->game_id, game_id, GAME_ID_LEN - 1);
+    r->game_id[GAME_ID_LEN - 1] = '\0';
+    r->title[0] = '\0';  // No title by default
+    r->sync = sync;
+    rules_dirty = 1;
+}
+
+// ============================================================================
+
 // Simple SHA256 implementation (minimal for embedded use)
 // In production, consider using a proper crypto library
 
@@ -121,55 +238,13 @@ static void sha256_final(SHA256_CTX *ctx, uint8_t hash[32]) {
     }
 }
 
-// PARAM.SFO parsing
-static int parse_sfo_title(const uint8_t *data, uint32_t size, char *title, int max_len) {
-    if (size < 20) return -1;
-
-    // SFO header
-    if (data[0] != 0x00 || data[1] != 0x50 || data[2] != 0x53 || data[3] != 0x46) {
-        return -1;  // Not a valid SFO
+// Check if folder name ends with "DAT" (install data)
+static int is_install_data(const char *game_id) {
+    int len = strlen(game_id);
+    if (len >= 3) {
+        return (strcmp(&game_id[len - 3], "DAT") == 0);
     }
-
-    uint32_t key_table_start = *(uint32_t*)&data[8];
-    uint32_t data_table_start = *(uint32_t*)&data[12];
-    uint32_t tables_entries = *(uint32_t*)&data[16];
-
-    // Search for title keys (SAVEDATA_TITLE preferred, fallback to TITLE)
-    const char *found_title = NULL;
-
-    for (uint32_t i = 0; i < tables_entries; i++) {
-        uint32_t entry_offset = 20 + i * 16;
-        if (entry_offset + 16 > size) break;
-
-        uint16_t key_offset = *(uint16_t*)&data[entry_offset];
-        uint32_t data_offset = *(uint32_t*)&data[entry_offset + 12];
-
-        if (key_table_start + key_offset >= size) continue;
-        if (data_table_start + data_offset >= size) continue;
-
-        const char *key = (const char*)&data[key_table_start + key_offset];
-        const char *value = (const char*)&data[data_table_start + data_offset];
-
-        // SAVEDATA_TITLE is preferred for save data
-        if (strcmp(key, "SAVEDATA_TITLE") == 0) {
-            strncpy(title, value, max_len - 1);
-            title[max_len - 1] = '\0';
-            return 0;
-        }
-        // TITLE as fallback
-        if (strcmp(key, "TITLE") == 0) {
-            found_title = value;
-        }
-    }
-
-    // Use TITLE if SAVEDATA_TITLE wasn't found
-    if (found_title) {
-        strncpy(title, found_title, max_len - 1);
-        title[max_len - 1] = '\0';
-        return 0;
-    }
-
-    return -1;
+    return 0;
 }
 
 int saves_scan_local(SaveList *list) {
@@ -179,6 +254,9 @@ int saves_scan_local(SaveList *list) {
     memset(list, 0, sizeof(*list));
     memset(&dir, 0, sizeof(dir));
 
+    // Load sync rules
+    rules_load();
+
     SceUID dfd = sceIoDopen(SAVEDATA_PATH);
     if (dfd < 0) {
         // Directory doesn't exist - return empty list (not an error)
@@ -186,23 +264,58 @@ int saves_scan_local(SaveList *list) {
     }
 
     while (sceIoDread(dfd, &dir) > 0 && list->count < MAX_SAVES) {
-        // Check if it's a directory using FIO_S_IFDIR
+        // Check if it's a directory
         if (!FIO_S_ISDIR(dir.d_stat.st_mode)) continue;
         if (dir.d_name[0] == '.') continue;
 
         SaveEntry *entry = &list->entries[list->count];
+
         strncpy(entry->game_id, dir.d_name, GAME_ID_LEN - 1);
         entry->game_id[GAME_ID_LEN - 1] = '\0';
         entry->exists_local = 1;
         entry->exists_remote = 0;
-        entry->action = SYNC_ACTION_NONE;
 
-        // Get title from PARAM.SFO
-        saves_get_title(entry->game_id, entry->title, TITLE_LEN);
+        // Check rules first, then use default based on folder name
+        SyncRule *rule = rules_find(dir.d_name);
+        int should_sync;
+
+        if (rule) {
+            // Rule exists - use it
+            should_sync = rule->sync;
+            // Get title from rule if available
+            if (rule->title[0]) {
+                strncpy(entry->title, rule->title, TITLE_LEN - 1);
+                entry->title[TITLE_LEN - 1] = '\0';
+            } else {
+                entry->title[0] = '\0';
+            }
+        } else {
+            // No rule - use default (DAT folders = skip, otherwise = sync)
+            should_sync = is_install_data(dir.d_name) ? 0 : 1;
+            // Add rule for this game_id
+            rules_add(dir.d_name, should_sync);
+            entry->title[0] = '\0';
+        }
+
+        // If no title from rules, use game_id as fallback
         if (!entry->title[0]) {
             strncpy(entry->title, entry->game_id, TITLE_LEN - 1);
             entry->title[TITLE_LEN - 1] = '\0';
         }
+
+        if (!should_sync) {
+            // Skip this save
+            entry->action = SYNC_ACTION_SKIP;
+            entry->hash[0] = '\0';
+            entry->modified = 0;
+            entry->size = 0;
+            list->count++;
+            memset(&dir, 0, sizeof(dir));
+            continue;
+        }
+
+        // Sync this save
+        entry->action = SYNC_ACTION_NONE;
 
         // Calculate hash
         saves_calc_hash(entry->game_id, entry->hash);
@@ -231,6 +344,10 @@ int saves_scan_local(SaveList *list) {
     }
 
     sceIoDclose(dfd);
+
+    // Save rules (if any new ones were added)
+    rules_save();
+
     return 0;
 }
 
@@ -337,29 +454,6 @@ int saves_calc_hash(const char *game_id, char *hash_out) {
     hash_out[64] = '\0';
 
     return 0;
-}
-
-int saves_get_title(const char *game_id, char *title_out, int max_len) {
-    char path[256];
-    uint8_t sfo_data[4096];
-
-    snprintf(path, sizeof(path), "%s/%s/PARAM.SFO", SAVEDATA_PATH, game_id);
-
-    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (fd < 0) {
-        title_out[0] = '\0';
-        return -1;
-    }
-
-    int bytes = sceIoRead(fd, sfo_data, sizeof(sfo_data));
-    sceIoClose(fd);
-
-    if (bytes <= 0) {
-        title_out[0] = '\0';
-        return -1;
-    }
-
-    return parse_sfo_title(sfo_data, bytes, title_out, max_len);
 }
 
 uint64_t saves_get_mtime(const char *game_id) {

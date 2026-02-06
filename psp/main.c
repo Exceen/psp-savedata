@@ -100,6 +100,30 @@ static int do_sync(void) {
         ui_set_color(COLOR_WHITE);
         ui_printf(0, 4, "Local: %d saves", local_saves.count);
         ui_printf(0, 5, "Remote: %d saves", remote_saves.count);
+
+        // Count and list skipped saves
+        int skip_count = 0;
+        for (int i = 0; i < combined_saves.count; i++) {
+            if (combined_saves.entries[i].action == SYNC_ACTION_SKIP) {
+                skip_count++;
+            }
+        }
+
+        if (skip_count > 0) {
+            ui_set_color(COLOR_GRAY);
+            ui_printf(0, 7, "Skipped: %d", skip_count);
+            int row = 8;
+            for (int i = 0; i < combined_saves.count && row < 30; i++) {
+                if (combined_saves.entries[i].action == SYNC_ACTION_SKIP) {
+                    ui_printf(2, row++, "- %s", combined_saves.entries[i].game_id);
+                }
+            }
+            if (skip_count > 22) {
+                ui_printf(2, row, "... and %d more", skip_count - 22);
+            }
+        }
+
+        ui_set_color(COLOR_WHITE);
         ui_status("Press any button to continue");
         ui_wait_button();
         net_shutdown();
