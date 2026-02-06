@@ -368,7 +368,7 @@ int saves_scan_local(SaveList *list, ScanProgressCallback callback) {
             memset(&sdir, 0, sizeof(sdir));
             entry->size = 0;
             while (sceIoDread(sfd, &sdir) > 0) {
-                if (!FIO_S_ISDIR(sdir.d_stat.st_mode)) {
+                if (!FIO_S_ISDIR(sdir.d_stat.st_mode) && sdir.d_name[0] != '.') {
                     entry->size += sdir.d_stat.st_size;
                 }
                 memset(&sdir, 0, sizeof(sdir));
@@ -422,7 +422,7 @@ int saves_calc_hash(const char *game_id, char *hash_out) {
     // First pass: count files and collect names
     int file_count = 0;
     while (sceIoDread(dfd, &dir) > 0) {
-        if (!FIO_S_ISDIR(dir.d_stat.st_mode)) {
+        if (!FIO_S_ISDIR(dir.d_stat.st_mode) && dir.d_name[0] != '.') {
             file_count++;
         }
         memset(&dir, 0, sizeof(dir));
@@ -449,7 +449,7 @@ int saves_calc_hash(const char *game_id, char *hash_out) {
     dfd = sceIoDopen(path);
     int idx = 0;
     while (sceIoDread(dfd, &dir) > 0 && idx < file_count) {
-        if (!FIO_S_ISDIR(dir.d_stat.st_mode)) {
+        if (!FIO_S_ISDIR(dir.d_stat.st_mode) && dir.d_name[0] != '.') {
             names[idx] = names_buf + idx * 256;
             strncpy(names[idx], dir.d_name, 255);
             names[idx][255] = '\0';
@@ -504,7 +504,7 @@ uint64_t saves_get_mtime(const char *game_id) {
     if (dfd < 0) return 0;
 
     while (sceIoDread(dfd, &dir) > 0) {
-        if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+        if (FIO_S_ISDIR(dir.d_stat.st_mode) || dir.d_name[0] == '.') {
             memset(&dir, 0, sizeof(dir));
             continue;
         }
