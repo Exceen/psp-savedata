@@ -1,11 +1,18 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-// Config file path
-#define CONFIG_FILE_PATH "ms0:/savedata-sync.conf"
-
 // Paths
 #define SAVEDATA_PATH "ms0:/PSP/SAVEDATA"
+
+// App base directory (set from argv[0])
+#define MAX_PATH_LEN 256
+extern char g_app_dir[MAX_PATH_LEN];
+
+// Initialize app directory from executable path
+void config_init_app_dir(const char *exe_path);
+
+// Get full path for a file in app directory
+void config_get_path(char *out, int out_size, const char *filename);
 
 // Network
 #define HTTP_TIMEOUT 30

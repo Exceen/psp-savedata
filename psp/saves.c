@@ -13,7 +13,7 @@
 // File format: Y|GAME_ID|Title or N|GAME_ID|Title (Y=sync, N=skip, Title optional)
 // ============================================================================
 
-#define RULES_FILE "ms0:/savedata-sync-rules.txt"
+#define RULES_FILENAME "savedata-sync-rules.txt"
 #define MAX_RULES 512
 
 typedef struct {
@@ -27,9 +27,12 @@ static int rules_count = 0;
 static int rules_dirty = 0;
 
 static void rules_load(void) {
+    char rules_path[MAX_PATH_LEN];
+    config_get_path(rules_path, sizeof(rules_path), RULES_FILENAME);
+
     rules_count = 0;
 
-    SceUID fd = sceIoOpen(RULES_FILE, PSP_O_RDONLY, 0);
+    SceUID fd = sceIoOpen(rules_path, PSP_O_RDONLY, 0);
     if (fd < 0) return;
 
     char line[512];
@@ -82,9 +85,12 @@ static void rules_load(void) {
 }
 
 static void rules_save(void) {
+    char rules_path[MAX_PATH_LEN];
+
     if (!rules_dirty) return;
 
-    SceUID fd = sceIoOpen(RULES_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    config_get_path(rules_path, sizeof(rules_path), RULES_FILENAME);
+    SceUID fd = sceIoOpen(rules_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     if (fd < 0) return;
 
     // Write header comment

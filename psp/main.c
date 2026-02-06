@@ -156,8 +156,13 @@ static int do_sync(void) {
     return ret;
 }
 
-int main(void) {
+int main(int argc, char *argv[]) {
     setup_callbacks();
+
+    // Initialize app directory from executable path
+    if (argc > 0 && argv[0]) {
+        config_init_app_dir(argv[0]);
+    }
 
     ui_init();
     sceCtrlSetSamplingCycle(0);

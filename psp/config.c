@@ -2,10 +2,35 @@
 #include <pspiofilemgr.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 #include "config.h"
 
 AppConfig g_config = {0};
+char g_app_dir[MAX_PATH_LEN] = "ms0:/";
+
+void config_init_app_dir(const char *exe_path) {
+    if (!exe_path || !exe_path[0]) {
+        strcpy(g_app_dir, "ms0:/");
+        return;
+    }
+
+    // Copy the path
+    strncpy(g_app_dir, exe_path, MAX_PATH_LEN - 1);
+    g_app_dir[MAX_PATH_LEN - 1] = '\0';
+
+    // Find last slash and terminate after it
+    char *last_slash = strrchr(g_app_dir, '/');
+    if (last_slash) {
+        *(last_slash + 1) = '\0';
+    } else {
+        strcpy(g_app_dir, "ms0:/");
+    }
+}
+
+void config_get_path(char *out, int out_size, const char *filename) {
+    snprintf(out, out_size, "%s%s", g_app_dir, filename);
+}
 
 static void trim(char *str) {
     // Trim leading whitespace
@@ -24,12 +49,14 @@ static void trim(char *str) {
 int config_load(void) {
     char buffer[512];
     char line[256];
+    char config_path[MAX_PATH_LEN];
 
     // Set defaults
     memset(&g_config, 0, sizeof(g_config));
     g_config.port = 8080;
 
-    SceUID fd = sceIoOpen(CONFIG_FILE_PATH, PSP_O_RDONLY, 0);
+    config_get_path(config_path, sizeof(config_path), "savedata-sync.conf");
+    SceUID fd = sceIoOpen(config_path, PSP_O_RDONLY, 0);
     if (fd < 0) {
         return -1;
     }
