@@ -172,7 +172,9 @@ def get_save_metadata(game_id: str) -> dict | None:
         try:
             with open(meta_path) as f:
                 extra = json.load(f)
-                metadata.update(extra)
+                # Use PSP's timestamp as the canonical modified time
+                if "modified_psp" in extra:
+                    metadata["modified"] = extra["modified_psp"]
         except (json.JSONDecodeError, IOError):
             pass
 
@@ -313,7 +315,7 @@ def upload_save(game_id: str):
     # Store metadata
     modified = request.args.get("modified", type=int)
     if modified:
-        metadata = {"modified_psp": modified}
+        metadata = {"modified_psp": modified}  # Store PSP timestamp
         with open(meta_path, "w") as f:
             json.dump(metadata, f)
 
