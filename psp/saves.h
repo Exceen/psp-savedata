@@ -3,8 +3,11 @@
 
 #include "types.h"
 
+// Callback for scan progress: current index, total count, game_id, title (may be empty)
+typedef void (*ScanProgressCallback)(int current, int total, const char *game_id, const char *title);
+
 // Scan local SAVEDATA directory and populate list
-int saves_scan_local(SaveList *list);
+int saves_scan_local(SaveList *list, ScanProgressCallback callback);
 
 // Get save entry by game_id, returns NULL if not found
 SaveEntry* saves_find(SaveList *list, const char *game_id);

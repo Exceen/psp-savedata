@@ -49,6 +49,10 @@ static void progress_callback(int current, int total, const char *game_id, const
     ui_show_progress(current, total, game_id, title, phase);
 }
 
+static void scan_callback(int current, int total, const char *game_id, const char *title) {
+    ui_show_scan_progress(current, total, game_id, title);
+}
+
 static int do_sync(void) {
     int ret;
 
@@ -57,10 +61,7 @@ static int do_sync(void) {
     memset(&remote_saves, 0, sizeof(remote_saves));
     memset(&combined_saves, 0, sizeof(combined_saves));
 
-    ui_clear();
-    ui_status("Scanning local saves...");
-
-    ret = saves_scan_local(&local_saves);
+    ret = saves_scan_local(&local_saves, scan_callback);
     if (ret < 0) {
         ui_error("Failed to scan local saves");
         return ret;

@@ -247,9 +247,10 @@ static int is_install_data(const char *game_id) {
     return 0;
 }
 
-int saves_scan_local(SaveList *list) {
+int saves_scan_local(SaveList *list, ScanProgressCallback callback) {
     char path[256];
     SceIoDirent dir;
+    int total_dirs = 0;
 
     memset(list, 0, sizeof(*list));
     memset(&dir, 0, sizeof(dir));
@@ -257,9 +258,29 @@ int saves_scan_local(SaveList *list) {
     // Load sync rules
     rules_load();
 
+    // First pass: count directories
     SceUID dfd = sceIoDopen(SAVEDATA_PATH);
     if (dfd < 0) {
         // Directory doesn't exist - return empty list (not an error)
+        return 0;
+    }
+
+    while (sceIoDread(dfd, &dir) > 0) {
+        if (FIO_S_ISDIR(dir.d_stat.st_mode) && dir.d_name[0] != '.') {
+            total_dirs++;
+        }
+        memset(&dir, 0, sizeof(dir));
+    }
+    sceIoDclose(dfd);
+
+    if (total_dirs == 0) {
+        return 0;
+    }
+
+    // Second pass: process directories
+    memset(&dir, 0, sizeof(dir));
+    dfd = sceIoDopen(SAVEDATA_PATH);
+    if (dfd < 0) {
         return 0;
     }
 
@@ -301,6 +322,11 @@ int saves_scan_local(SaveList *list) {
         if (!entry->title[0]) {
             strncpy(entry->title, entry->game_id, TITLE_LEN - 1);
             entry->title[TITLE_LEN - 1] = '\0';
+        }
+
+        // Report progress
+        if (callback) {
+            callback(list->count + 1, total_dirs, entry->game_id, entry->title);
         }
 
         if (!should_sync) {

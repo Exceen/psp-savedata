@@ -45,6 +45,9 @@ int ui_show_sync_list(SaveList *list);
 // Show sync progress
 void ui_show_progress(int current, int total, const char *game_id, const char *title, const char *phase);
 
+// Show scan progress
+void ui_show_scan_progress(int current, int total, const char *game_id, const char *title);
+
 // Wait for any button press
 void ui_wait_button(void);
 

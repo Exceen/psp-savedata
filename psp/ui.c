@@ -305,3 +305,24 @@ void ui_show_progress(int current, int total, const char *game_id, const char *t
 
     ui_status("Press START to cancel");
 }
+
+void ui_show_scan_progress(int current, int total, const char *game_id, const char *title) {
+    ui_clear();
+
+    // Calculate width needed for total number
+    int width = 1;
+    int tmp = total;
+    while (tmp >= 10) { width++; tmp /= 10; }
+
+    // Header line with progress
+    ui_set_color(COLOR_CYAN);
+    ui_printf(0, 0, "Scanning local saves... [%*d / %d]", width, current, total);
+    ui_set_color(COLOR_WHITE);
+
+    // Game ID with optional title
+    if (title && title[0] && strcmp(title, game_id) != 0) {
+        ui_printf(0, 1, "%s (%s)", game_id, title);
+    } else {
+        ui_print(0, 1, game_id);
+    }
+}
