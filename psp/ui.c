@@ -324,8 +324,6 @@ void ui_show_scan_progress(int current, int total, const char *game_id, const ch
 
     // Title on line 2 if available and different from game_id
     if (title && title[0] && strcmp(title, game_id) != 0) {
-        ui_set_color(COLOR_CYAN);
         ui_print(0, 2, title);
-        ui_set_color(COLOR_WHITE);
     }
 }
