@@ -16,7 +16,8 @@ PSP_LARGE_MEMORY = 1
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = SaveData Sync
-# PSP_EBOOT_ICON = ICON0.PNG
+PSP_EBOOT_ICON = icon.png
+PSP_EBOOT_PIC1 = bg.png
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
