@@ -149,7 +149,6 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 
         current++;
 
-        int action = entry->action;
         int ret = sync_execute(entry, current, total, callback);
 
         if (ret < 0 || (ret >= 400 && ret < 600)) {

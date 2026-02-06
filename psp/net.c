@@ -128,7 +128,7 @@ static int http_request(const char *method, const char *path,
             "Host: %s:%d\r\n"
             "X-API-Key: %s\r\n"
             "Content-Type: application/octet-stream\r\n"
-            "Content-Length: %u\r\n"
+            "Content-Length: %lu\r\n"
             "Connection: close\r\n"
             "\r\n",
             method, path, g_config.host, g_config.port,

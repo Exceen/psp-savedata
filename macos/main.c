@@ -26,6 +26,7 @@ static void clear_line(void) {
 }
 
 static void scan_progress(int current, int total, const char *game_id, const char *title) {
+    (void)title;  // Not displayed during scan
     // Calculate width for padding
     int width = 1;
     int tmp = total;

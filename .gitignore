@@ -1,1 +1,22 @@
-*.DS_Store
+# macOS
+.DS_Store
+._*
+
+# Build artifacts
+*.o
+*.elf
+*.prx
+
+# PSP build
+#psp/EBOOT.PBP
+#psp/PARAM.SFO
+
+# macOS build
+#macos/savedata-sync
+
+# Config files (contain secrets)
+**/savedata-sync.conf
+!**/savedata-sync.conf.example
+
+# Rules files (user-specific)
+**/savedata-sync-rules.txt
