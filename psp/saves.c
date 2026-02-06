@@ -60,6 +60,11 @@ static void rules_load(void) {
                         title_start++;
                         strncpy(r->title, title_start, TITLE_LEN - 1);
                         r->title[TITLE_LEN - 1] = '\0';
+                        // Trim trailing whitespace/control chars from title
+                        int len = strlen(r->title);
+                        while (len > 0 && (unsigned char)r->title[len-1] <= ' ') {
+                            r->title[--len] = '\0';
+                        }
                     }
 
                     strncpy(r->game_id, &line[2], GAME_ID_LEN - 1);

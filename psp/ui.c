@@ -137,7 +137,7 @@ MenuOption ui_main_menu(void) {
 int ui_show_sync_list(SaveList *list) {
     int selected = 0;
     int scroll_offset = 0;
-    const int visible_rows = 20;
+    const int visible_rows = 29;  // Rows 4-32, leaving room for header and status
     int display_count = 0;  // Items to display (actions != NONE)
     int sync_count = 0;     // Items to actually sync (UPLOAD/DOWNLOAD)
     int skip_count = 0;     // Items to skip
@@ -319,10 +319,13 @@ void ui_show_scan_progress(int current, int total, const char *game_id, const ch
     ui_printf(0, 0, "Scanning local saves... [%*d / %d]", width, current, total);
     ui_set_color(COLOR_WHITE);
 
-    // Game ID with optional title
+    // Game ID on line 1
+    ui_print(0, 1, game_id);
+
+    // Title on line 2 if available and different from game_id
     if (title && title[0] && strcmp(title, game_id) != 0) {
-        ui_printf(0, 1, "%s (%s)", game_id, title);
-    } else {
-        ui_print(0, 1, game_id);
+        ui_set_color(COLOR_CYAN);
+        ui_print(0, 2, title);
+        ui_set_color(COLOR_WHITE);
     }
 }
