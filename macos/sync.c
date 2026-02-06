@@ -1,0 +1,177 @@
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+#include "sync.h"
+#include "saves.h"
+#include "net.h"
+
+int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
+    memset(result, 0, sizeof(*result));
+
+    // First, add all local saves
+    for (int i = 0; i < local->count && result->count < MAX_SAVES; i++) {
+        SaveEntry *entry = &result->entries[result->count];
+        memcpy(entry, &local->entries[i], sizeof(SaveEntry));
+        entry->exists_local = 1;
+        entry->exists_remote = 0;
+        // Preserve SKIP action, otherwise set to NONE
+        if (entry->action != SYNC_ACTION_SKIP) {
+            entry->action = SYNC_ACTION_NONE;
+        }
+        result->count++;
+    }
+
+    // Now check against remote saves
+    for (int i = 0; i < remote->count; i++) {
+        SaveEntry *remote_entry = &remote->entries[i];
+        SaveEntry *local_entry = saves_find(result, remote_entry->game_id);
+
+        if (local_entry) {
+            // Exists in both - check if different
+            local_entry->exists_remote = 1;
+
+            // Don't modify entries marked as SKIP
+            if (local_entry->action == SYNC_ACTION_SKIP) {
+                continue;
+            }
+
+            if (strcmp(local_entry->hash, remote_entry->hash) != 0) {
+                // Different! Compare timestamps (newest wins)
+                if (local_entry->modified > remote_entry->modified) {
+                    local_entry->action = SYNC_ACTION_UPLOAD;
+                } else if (remote_entry->modified > local_entry->modified) {
+                    local_entry->action = SYNC_ACTION_DOWNLOAD;
+                    // Update with remote info for display
+                    local_entry->modified = remote_entry->modified;
+                } else {
+                    // Same timestamp but different hash - conflict
+                    // Default to upload (local wins on tie)
+                    local_entry->action = SYNC_ACTION_UPLOAD;
+                }
+            }
+            // If hashes match, action stays NONE
+        } else {
+            // Only on remote - need to download
+            if (result->count < MAX_SAVES) {
+                SaveEntry *entry = &result->entries[result->count];
+                memcpy(entry, remote_entry, sizeof(SaveEntry));
+                entry->exists_local = 0;
+                entry->exists_remote = 1;
+                entry->action = SYNC_ACTION_DOWNLOAD;
+                result->count++;
+            }
+        }
+    }
+
+    // Mark local-only saves for upload (but not SKIP entries)
+    for (int i = 0; i < result->count; i++) {
+        SaveEntry *entry = &result->entries[i];
+        if (entry->exists_local && !entry->exists_remote && entry->action != SYNC_ACTION_SKIP) {
+            entry->action = SYNC_ACTION_UPLOAD;
+        }
+    }
+
+    return 0;
+}
+
+static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCallback callback) {
+    int ret;
+    uint8_t *buffer = NULL;
+    uint32_t size = 0;
+
+    if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP) {
+        return 0;
+    }
+
+    if (entry->action == SYNC_ACTION_UPLOAD) {
+        // Phase 1: Packing
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Packing");
+        }
+        ret = saves_pack(entry->game_id, &buffer, &size);
+        if (ret < 0) {
+            return -100;  // Pack error
+        }
+
+        // Phase 2: Uploading
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Uploading");
+        }
+        ret = net_upload_save(entry->game_id, buffer, size, entry->modified);
+        free(buffer);
+
+        if (ret == 0) {
+            entry->exists_remote = 1;
+            entry->action = SYNC_ACTION_NONE;
+        }
+        return ret;
+    }
+
+    if (entry->action == SYNC_ACTION_DOWNLOAD) {
+        // Phase 1: Downloading
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Downloading");
+        }
+        ret = net_download_save(entry->game_id, &buffer, &size);
+        if (ret < 0) {
+            return ret;
+        }
+
+        // Phase 2: Unpacking
+        if (callback) {
+            callback(current, total, entry->game_id, entry->title, "Unpacking");
+        }
+        ret = saves_unpack(entry->game_id, buffer, size);
+        free(buffer);
+
+        if (ret == 0) {
+            entry->exists_local = 1;
+            entry->action = SYNC_ACTION_NONE;
+            saves_calc_hash(entry->game_id, entry->hash);
+        }
+        return ret;
+    }
+
+    return -1;
+}
+
+int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
+    int errors = 0;
+    int success = 0;
+    int current = 0;
+    int total = sync_count_pending(list);
+
+    for (int i = 0; i < list->count; i++) {
+        SaveEntry *entry = &list->entries[i];
+
+        if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP) continue;
+
+        current++;
+
+        int action = entry->action;
+        int ret = sync_execute(entry, current, total, callback);
+
+        if (ret < 0 || (ret >= 400 && ret < 600)) {
+            fprintf(stderr, "  Error syncing %s: %d\n", entry->game_id, ret);
+            errors++;
+        } else {
+            success++;
+        }
+    }
+
+    printf("\nSync complete: %d succeeded, %d failed\n", success, errors);
+
+    return errors > 0 ? -errors : 0;
+}
+
+int sync_count_pending(SaveList *list) {
+    int count = 0;
+    for (int i = 0; i < list->count; i++) {
+        SyncAction action = list->entries[i].action;
+        if (action != SYNC_ACTION_NONE && action != SYNC_ACTION_SKIP) {
+            count++;
+        }
+    }
+    return count;
+}

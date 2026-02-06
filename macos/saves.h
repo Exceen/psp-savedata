@@ -1,0 +1,27 @@
+#ifndef SAVES_H
+#define SAVES_H
+
+#include "types.h"
+
+// Callback for scan progress: current index, total count, game_id, title (may be empty)
+typedef void (*ScanProgressCallback)(int current, int total, const char *game_id, const char *title);
+
+// Scan local SAVEDATA directory and populate list
+int saves_scan_local(SaveList *list, ScanProgressCallback callback);
+
+// Get save entry by game_id, returns NULL if not found
+SaveEntry* saves_find(SaveList *list, const char *game_id);
+
+// Calculate hash for a local save directory
+int saves_calc_hash(const char *game_id, char *hash_out);
+
+// Pack save directory into ZIP buffer (caller must free)
+int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size);
+
+// Unpack ZIP buffer to save directory
+int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size);
+
+// Get modification time of save (newest file in directory)
+uint64_t saves_get_mtime(const char *game_id);
+
+#endif
