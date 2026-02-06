@@ -178,10 +178,10 @@ int ui_show_sync_list(SaveList *list) {
         }
         ui_set_color(COLOR_WHITE);
 
-        // Header
+        // Header - fixed columns: Action(8) | Game ID(14) | Title(remaining)
         ui_set_color(COLOR_GRAY);
-        ui_print(0, 2, "  Action     Save");
-        ui_print(0, 3, "  ------     ----");
+        ui_print(0, 2, "  Action    Game ID         Title");
+        ui_print(0, 3, "  --------  --------------  --------------------------------");
         ui_set_color(COLOR_WHITE);
 
         // Adjust scroll
@@ -217,22 +217,22 @@ int ui_show_sync_list(SaveList *list) {
                 ui_print(0, row, ">");
             }
 
+            // Column 1: Action (col 2, 8 chars)
             ui_set_color(action_color);
             ui_print(2, row, action_str);
 
+            // Column 2: Game ID (col 12, 14 chars)
+            char game_id_col[15];
+            snprintf(game_id_col, sizeof(game_id_col), "%-14.14s", entry->game_id);
             ui_set_color(COLOR_WHITE);
-            ui_print(13, row, entry->game_id);
+            ui_print(12, row, game_id_col);
 
-            // Only show title if it's different from game_id
+            // Column 3: Title (col 28, remaining space ~40 chars)
             if (entry->title[0] && strcmp(entry->title, entry->game_id) != 0) {
-                ui_set_color(COLOR_GRAY);
-                ui_print(13 + strlen(entry->game_id) + 1, row, "-");
+                char title_col[41];
+                snprintf(title_col, sizeof(title_col), "%.40s", entry->title);
                 ui_set_color(COLOR_CYAN);
-                // Truncate title if needed
-                char title_short[40];
-                strncpy(title_short, entry->title, 39);
-                title_short[39] = '\0';
-                ui_print(13 + strlen(entry->game_id) + 3, row, title_short);
+                ui_print(28, row, title_col);
             }
         }
 
@@ -262,7 +262,7 @@ int ui_show_sync_list(SaveList *list) {
     }
 }
 
-void ui_show_progress(int current, int total, const char *game_id) {
+void ui_show_progress(int current, int total, const char *game_id, const char *title) {
     ui_clear();
     ui_set_color(COLOR_CYAN);
     ui_print(0, 0, "Syncing...");
@@ -286,6 +286,13 @@ void ui_show_progress(int current, int total, const char *game_id) {
     ui_print(1 + bar_width, 4, "]");
 
     ui_printf(0, 6, "Current: %s", game_id);
+
+    // Show title if available and different from game_id
+    if (title && title[0] && strcmp(title, game_id) != 0) {
+        ui_set_color(COLOR_CYAN);
+        ui_printf(0, 7, "         %s", title);
+        ui_set_color(COLOR_WHITE);
+    }
 
     ui_status("Press START to cancel");
 }

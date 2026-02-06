@@ -146,7 +146,7 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
 
         // Show progress
         if (callback) {
-            callback(current, total, entry->game_id);
+            callback(current, total, entry->game_id, entry->title);
         }
 
         int action = entry->action;

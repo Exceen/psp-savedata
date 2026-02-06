@@ -45,8 +45,8 @@ int setup_callbacks(void) {
     return thid;
 }
 
-static void progress_callback(int current, int total, const char *game_id) {
-    ui_show_progress(current, total, game_id);
+static void progress_callback(int current, int total, const char *game_id, const char *title) {
+    ui_show_progress(current, total, game_id, title);
 }
 
 static int do_sync(void) {
@@ -114,8 +114,13 @@ static int do_sync(void) {
             ui_printf(0, 7, "Skipped: %d", skip_count);
             int row = 8;
             for (int i = 0; i < combined_saves.count && row < 30; i++) {
-                if (combined_saves.entries[i].action == SYNC_ACTION_SKIP) {
-                    ui_printf(2, row++, "- %s", combined_saves.entries[i].game_id);
+                SaveEntry *entry = &combined_saves.entries[i];
+                if (entry->action == SYNC_ACTION_SKIP) {
+                    if (entry->title[0] && strcmp(entry->title, entry->game_id) != 0) {
+                        ui_printf(2, row++, "- %s (%s)", entry->game_id, entry->title);
+                    } else {
+                        ui_printf(2, row++, "- %s", entry->game_id);
+                    }
                 }
             }
             if (skip_count > 22) {
