@@ -9,6 +9,7 @@
 #include <pspsdk.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <string.h>
@@ -101,6 +102,13 @@ static int http_request(const char *method, const char *path,
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
+    // Optimize socket for better throughput
+    int bufsize = 32 * 1024;  // 32KB buffers
+    setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+    int nodelay = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
     // Connect
     struct sockaddr_in server;
     memset(&server, 0, sizeof(server));
@@ -148,11 +156,14 @@ static int http_request(const char *method, const char *path,
         goto cleanup;
     }
 
-    // Send body if present
+    // Send body if present (in 8KB chunks for optimal throughput)
     if (body && body_len > 0) {
         uint32_t sent = 0;
+        const uint32_t chunk_size = 8 * 1024;
         while (sent < body_len) {
-            int n = send(sock, body + sent, body_len - sent, 0);
+            uint32_t to_send = body_len - sent;
+            if (to_send > chunk_size) to_send = chunk_size;
+            int n = send(sock, body + sent, to_send, 0);
             if (n <= 0) {
                 goto cleanup;
             }
