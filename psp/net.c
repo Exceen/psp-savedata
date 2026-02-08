@@ -164,21 +164,27 @@ static int http_request(const char *method, const char *path,
     char resp_header_buf[2048];
     int resp_header_len = 0;
     int bytes;
+    char *header_end = NULL;
 
-    // Read until we find \r\n\r\n (end of headers)
+    // Read in chunks until we find \r\n\r\n (end of headers)
     while (resp_header_len < (int)sizeof(resp_header_buf) - 1) {
-        bytes = recv(sock, resp_header_buf + resp_header_len, 1, 0);
+        bytes = recv(sock, resp_header_buf + resp_header_len,
+                     sizeof(resp_header_buf) - 1 - resp_header_len, 0);
         if (bytes <= 0) break;
-        resp_header_len++;
+        resp_header_len += bytes;
         resp_header_buf[resp_header_len] = '\0';
-        if (resp_header_len >= 4 && strncmp(resp_header_buf + resp_header_len - 4, "\r\n\r\n", 4) == 0) {
-            break;
-        }
+
+        header_end = strstr(resp_header_buf, "\r\n\r\n");
+        if (header_end) break;
     }
 
-    if (resp_header_len == 0) {
+    if (resp_header_len == 0 || !header_end) {
         goto cleanup;
     }
+
+    // Calculate how much body data we already read (if any)
+    int header_size = (header_end + 4) - resp_header_buf;
+    int body_already_read = resp_header_len - header_size;
 
     // Parse HTTP status code
     int status_code = 0;
@@ -210,6 +216,16 @@ static int http_request(const char *method, const char *path,
         }
 
         uint32_t total_read = 0;
+
+        // First, copy any body data already read with headers
+        if (body_already_read > 0) {
+            int to_copy = body_already_read;
+            if ((uint32_t)to_copy > content_length) to_copy = content_length;
+            memcpy(resp_buf, header_end + 4, to_copy);
+            total_read = to_copy;
+        }
+
+        // Read remaining body from socket
         while (total_read < content_length) {
             bytes = recv(sock, resp_buf + total_read, content_length - total_read, 0);
             if (bytes <= 0) break;
