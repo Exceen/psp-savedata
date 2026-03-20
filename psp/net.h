@@ -31,4 +31,15 @@ int net_upload_save(const char *game_id, const uint8_t *buffer, uint32_t size, u
 // DELETE /saves/<game_id> - delete save from server
 int net_delete_save(const char *game_id);
 
+// File sync operations (raw files, not ZIPs)
+
+// GET /files - fetch list of files from server
+int net_fetch_files(SaveList *list);
+
+// GET /files/<name> - download raw file to buffer (caller must free)
+int net_download_file(const char *name, uint8_t **buffer, uint32_t *size);
+
+// PUT /files/<name> - upload raw file from buffer
+int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified);
+
 #endif

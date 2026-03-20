@@ -96,9 +96,10 @@ int ui_check_cancel(void) {
 
 MenuOption ui_main_menu(void) {
     int selected = 0;
-    const int num_options = 3;
+    const int num_options = 4;
     const char *options[] = {
         "Sync Saves",
+        "Sync Files",
         "Settings",
         "Exit"
     };

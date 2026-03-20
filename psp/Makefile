@@ -1,5 +1,5 @@
 TARGET = SaveDataSync
-OBJS = main.o config.o net.o saves.o sync.o ui.o
+OBJS = main.o config.o net.o saves.o files.o sync.o ui.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall -DPSP

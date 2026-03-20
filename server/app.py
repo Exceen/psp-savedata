@@ -418,6 +418,195 @@ def restore_backup(game_id: str, timestamp: str):
     return jsonify({"status": "ok", "restored": timestamp})
 
 
+## Files endpoints — raw file sync (parallel to /saves/ but for single files)
+
+def get_files_dir() -> Path:
+    """Get and ensure files directory exists."""
+    path = get_saves_dir() / "files"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_file_backups_dir(name: str) -> Path:
+    """Get and ensure backups directory for a file exists."""
+    path = get_files_dir() / "backups" / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def create_file_backup(name: str) -> bool:
+    """Create a backup of the current file before overwriting."""
+    files_dir = get_files_dir()
+    file_path = files_dir / name
+
+    if not file_path.exists():
+        return False
+
+    backups_dir = get_file_backups_dir(name)
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    backup_path = backups_dir / timestamp
+    shutil.copy2(file_path, backup_path)
+
+    backup_meta_path = backups_dir / f"{timestamp}.json"
+    meta_path = files_dir / f"{name}.json"
+    if meta_path.exists():
+        shutil.copy2(meta_path, backup_meta_path)
+
+    # Prune old backups (non-.json files are the data backups)
+    backups = sorted(
+        [f for f in backups_dir.iterdir() if not f.suffix == ".json"],
+        reverse=True
+    )
+    for old_backup in backups[config.MAX_BACKUPS_PER_GAME:]:
+        old_backup.unlink()
+        old_meta = old_backup.with_suffix(".json")
+        if old_meta.exists():
+            old_meta.unlink()
+
+    return True
+
+
+def calculate_file_hash(file_path: Path) -> str:
+    """Calculate SHA256 hash of raw file content."""
+    if not file_path.exists():
+        return ""
+    try:
+        sha256 = hashlib.sha256()
+        with open(file_path, "rb") as f:
+            while True:
+                chunk = f.read(8192)
+                if not chunk:
+                    break
+                sha256.update(chunk)
+        return sha256.hexdigest()
+    except IOError:
+        return ""
+
+
+def get_file_metadata(name: str) -> dict | None:
+    """Get metadata for a file."""
+    files_dir = get_files_dir()
+    file_path = files_dir / name
+    meta_path = files_dir / f"{name}.json"
+
+    if not file_path.exists():
+        return None
+
+    metadata = {
+        "game_id": name,
+        "title": name,
+        "hash": calculate_file_hash(file_path),
+        "size": file_path.stat().st_size,
+        "modified": int(file_path.stat().st_mtime),
+    }
+
+    if meta_path.exists():
+        try:
+            with open(meta_path) as f:
+                extra = json.load(f)
+                if "modified_psp" in extra:
+                    metadata["modified"] = extra["modified_psp"]
+        except (json.JSONDecodeError, IOError):
+            pass
+
+    return metadata
+
+
+@app.route("/files", methods=["GET"])
+@require_api_key
+def list_files():
+    """List all synced files with metadata."""
+    files_dir = get_files_dir()
+    files = []
+
+    for file_path in files_dir.iterdir():
+        if file_path.is_dir() or file_path.suffix == ".json":
+            continue
+        name = file_path.name
+        metadata = get_file_metadata(name)
+        if metadata:
+            files.append(metadata)
+
+    files.sort(key=lambda x: x["game_id"])
+
+    return jsonify({"saves": files})
+
+
+@app.route("/files/<name>", methods=["GET"])
+@require_api_key
+def download_file(name: str):
+    """Download a raw file."""
+    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+        return jsonify({"error": "Invalid file name"}), 400
+
+    files_dir = get_files_dir()
+    file_path = files_dir / name
+
+    if not file_path.exists():
+        return jsonify({"error": "File not found"}), 404
+
+    return send_file(
+        file_path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=name
+    )
+
+
+@app.route("/files/<name>", methods=["PUT"])
+@require_api_key
+def upload_file(name: str):
+    """Upload a raw file."""
+    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+        return jsonify({"error": "Invalid file name"}), 400
+
+    content_length = request.content_length or 0
+    if content_length > config.MAX_SAVE_SIZE:
+        return jsonify({"error": "File too large"}), 413
+
+    data = request.get_data()
+    if not data:
+        return jsonify({"error": "No data received"}), 400
+
+    files_dir = get_files_dir()
+    file_path = files_dir / name
+    meta_path = files_dir / f"{name}.json"
+
+    create_file_backup(name)
+
+    with open(file_path, "wb") as f:
+        f.write(data)
+
+    modified = request.args.get("modified", type=int)
+    if modified:
+        metadata = {"modified_psp": modified}
+        with open(meta_path, "w") as f:
+            json.dump(metadata, f)
+
+    return jsonify({"status": "ok", "hash": calculate_file_hash(file_path)}), 201
+
+
+@app.route("/files/<name>", methods=["DELETE"])
+@require_api_key
+def delete_file(name: str):
+    """Delete a file."""
+    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+        return jsonify({"error": "Invalid file name"}), 400
+
+    files_dir = get_files_dir()
+    file_path = files_dir / name
+    meta_path = files_dir / f"{name}.json"
+
+    if not file_path.exists():
+        return jsonify({"error": "File not found"}), 404
+
+    file_path.unlink()
+    if meta_path.exists():
+        meta_path.unlink()
+
+    return "", 204
+
+
 @app.route("/health", methods=["GET"])
 def health():
     """Health check endpoint (no auth required)."""

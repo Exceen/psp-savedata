@@ -33,6 +33,7 @@ void ui_error(const char *msg);
 // Show main menu, returns selected option
 typedef enum {
     MENU_SYNC = 0,
+    MENU_SYNC_FILES,
     MENU_SETTINGS,
     MENU_EXIT
 } MenuOption;

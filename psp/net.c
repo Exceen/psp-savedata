@@ -571,3 +571,81 @@ int net_delete_save(const char *game_id) {
 
     return NET_OK;
 }
+
+int net_fetch_files(SaveList *list) {
+    uint8_t *response = NULL;
+    uint32_t response_len = 0;
+
+    int status = http_request("GET", "/files", NULL, 0, &response, &response_len);
+    if (status < 0) return status;
+    if (status != 200) {
+        if (response) free(response);
+        return NET_ERROR_HTTP;
+    }
+
+    memset(list, 0, sizeof(*list));
+
+    char *json = (char*)response;
+    char *saves_array = strstr(json, "\"saves\"");
+    if (!saves_array) {
+        free(response);
+        return NET_ERROR_HTTP;
+    }
+
+    char *arr_start = strchr(saves_array, '[');
+    if (!arr_start) {
+        free(response);
+        return NET_ERROR_HTTP;
+    }
+
+    char *entry = arr_start;
+    while ((entry = strchr(entry, '{')) != NULL && list->count < MAX_SAVES) {
+        SaveEntry *save = &list->entries[list->count];
+
+        json_get_string(entry, "game_id", save->game_id, GAME_ID_LEN);
+        json_get_string(entry, "title", save->title, TITLE_LEN);
+        json_get_string(entry, "hash", save->hash, HASH_LEN);
+        save->modified = (uint64_t)json_get_int(entry, "modified");
+        save->size = (uint32_t)json_get_int(entry, "size");
+        save->exists_remote = 1;
+        save->exists_local = 0;
+        save->action = SYNC_ACTION_NONE;
+
+        if (save->game_id[0]) {
+            list->count++;
+        }
+
+        entry++;
+    }
+
+    free(response);
+    return NET_OK;
+}
+
+int net_download_file(const char *name, uint8_t **buffer, uint32_t *size) {
+    char path[128];
+    snprintf(path, sizeof(path), "/files/%s", name);
+
+    int status = http_request("GET", path, NULL, 0, buffer, size);
+    if (status < 0) return status;
+    if (status != 200) {
+        if (*buffer) {
+            free(*buffer);
+            *buffer = NULL;
+        }
+        return NET_ERROR_HTTP;
+    }
+
+    return NET_OK;
+}
+
+int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified) {
+    char path[128];
+    snprintf(path, sizeof(path), "/files/%s?modified=%llu", name, modified);
+
+    int status = http_request("PUT", path, data, size, NULL, NULL);
+    if (status < 0) return status;
+    if (status != 200 && status != 201) return status;
+
+    return NET_OK;
+}

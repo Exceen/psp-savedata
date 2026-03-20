@@ -2,12 +2,14 @@
 #include <pspdebug.h>
 #include <pspctrl.h>
 #include <psputility.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "config.h"
 #include "types.h"
 #include "net.h"
 #include "saves.h"
+#include "files.h"
 #include "sync.h"
 #include "ui.h"
 
@@ -21,6 +23,11 @@ static int running = 1;
 static SaveList local_saves;
 static SaveList remote_saves;
 static SaveList combined_saves;
+
+// Reuse for file sync (never runs simultaneously with save sync)
+static SaveList local_files;
+static SaveList remote_files;
+static SaveList combined_files;
 
 int exit_callback(int arg1, int arg2, void *common) {
     (void)arg1; (void)arg2; (void)common;
@@ -156,6 +163,151 @@ static int do_sync(void) {
     return ret;
 }
 
+static int do_file_sync(void) {
+    int ret;
+
+    memset(&local_files, 0, sizeof(local_files));
+    memset(&remote_files, 0, sizeof(remote_files));
+    memset(&combined_files, 0, sizeof(combined_files));
+
+    ret = files_load_config();
+    if (ret < 0) {
+        ui_error("No file sync config found!\n\nCreate savedata-sync-files.conf with:\n  key=ms0:/path/to/file");
+        return ret;
+    }
+
+    ret = files_scan_local(&local_files, scan_callback);
+    if (ret < 0) {
+        ui_error("Failed to scan local files");
+        return ret;
+    }
+
+    ui_status("Connecting to server...");
+
+    ret = net_init();
+    if (ret < 0) {
+        ui_error("Failed to connect to WiFi");
+        return ret;
+    }
+
+    ui_status("Fetching remote files...");
+
+    ret = net_fetch_files(&remote_files);
+    if (ret < 0) {
+        ui_error("Failed to fetch files from server");
+        net_shutdown();
+        return ret;
+    }
+
+    ui_status("Comparing files...");
+
+    ret = sync_compare(&local_files, &remote_files, &combined_files);
+    if (ret < 0) {
+        ui_error("Failed to compare files");
+        net_shutdown();
+        return ret;
+    }
+
+    int pending = sync_count_pending(&combined_files);
+    if (pending == 0) {
+        ui_clear();
+        ui_set_color(COLOR_GREEN);
+        ui_print(0, 2, "All files are in sync!");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 4, "Local: %d files", local_files.count);
+        ui_printf(0, 5, "Remote: %d files", remote_files.count);
+        ui_status("Press any button to continue");
+        ui_wait_button();
+        net_shutdown();
+        return 0;
+    }
+
+    ret = ui_show_sync_list(&combined_files);
+    if (ret == 0) {
+        net_shutdown();
+        return 0;
+    }
+
+    // Execute file sync
+    int errors = 0;
+    int success = 0;
+    int current = 0;
+    int total = pending;
+
+    for (int i = 0; i < combined_files.count; i++) {
+        SaveEntry *entry = &combined_files.entries[i];
+
+        if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP)
+            continue;
+
+        current++;
+
+        if (entry->action == SYNC_ACTION_UPLOAD) {
+            uint8_t *buffer = NULL;
+            uint32_t size = 0;
+
+            progress_callback(current, total, entry->game_id, entry->title, "Reading");
+            ret = files_read(entry->game_id, &buffer, &size);
+            if (ret < 0) {
+                errors++;
+                continue;
+            }
+
+            progress_callback(current, total, entry->game_id, entry->title, "Uploading");
+            ret = net_upload_file(entry->game_id, buffer, size, entry->modified);
+            free(buffer);
+
+            if (ret == 0) {
+                entry->action = SYNC_ACTION_NONE;
+                success++;
+            } else {
+                errors++;
+            }
+        } else if (entry->action == SYNC_ACTION_DOWNLOAD) {
+            uint8_t *buffer = NULL;
+            uint32_t size = 0;
+
+            progress_callback(current, total, entry->game_id, entry->title, "Downloading");
+            ret = net_download_file(entry->game_id, &buffer, &size);
+            if (ret < 0) {
+                errors++;
+                continue;
+            }
+
+            progress_callback(current, total, entry->game_id, entry->title, "Writing");
+            ret = files_write(entry->game_id, buffer, size);
+            free(buffer);
+
+            if (ret == 0) {
+                entry->action = SYNC_ACTION_NONE;
+                success++;
+            } else {
+                errors++;
+            }
+        }
+    }
+
+    // Show results
+    ui_clear();
+    if (errors == 0) {
+        ui_set_color(COLOR_GREEN);
+        ui_print(0, 1, "File sync completed successfully!");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 3, "Synced %d files", success);
+    } else {
+        ui_set_color(COLOR_YELLOW);
+        ui_print(0, 1, "File sync completed with errors");
+        ui_set_color(COLOR_WHITE);
+        ui_printf(0, 3, "Success: %d   Failed: %d", success, errors);
+    }
+
+    ui_status("Press any button to continue");
+    ui_wait_button();
+    net_shutdown();
+
+    return errors > 0 ? -errors : 0;
+}
+
 int main(int argc, char *argv[]) {
     setup_callbacks();
 
@@ -194,6 +346,10 @@ int main(int argc, char *argv[]) {
         switch (opt) {
             case MENU_SYNC:
                 do_sync();
+                break;
+
+            case MENU_SYNC_FILES:
+                do_file_sync();
                 break;
 
             case MENU_SETTINGS:
