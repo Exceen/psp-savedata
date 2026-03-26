@@ -59,6 +59,12 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 entry->exists_local = 0;
                 entry->exists_remote = 1;
                 entry->action = SYNC_ACTION_DOWNLOAD;
+                // Prefer local rules title over server's PARAM.SFO title
+                const char *rule_title = saves_get_rule_title(remote_entry->game_id);
+                if (rule_title) {
+                    strncpy(entry->title, rule_title, TITLE_LEN - 1);
+                    entry->title[TITLE_LEN - 1] = '\0';
+                }
                 result->count++;
             }
         }

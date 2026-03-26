@@ -27,4 +27,7 @@ uint64_t saves_get_mtime(const char *game_id);
 // Store the remote's PSP timestamp after a successful download
 void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime);
 
+// Look up title from sync rules, returns NULL if not found
+const char* saves_get_rule_title(const char *game_id);
+
 #endif
