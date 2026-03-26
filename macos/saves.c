@@ -504,14 +504,43 @@ static uint64_t unix_to_psp_timestamp(time_t unix_time) {
     return ts;
 }
 
+void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime) {
+    char mtime_path[MAX_PATH_LEN];
+    snprintf(mtime_path, sizeof(mtime_path), "%s/%s/.sync_mtime", g_savedata_path, game_id);
+    FILE *fp = fopen(mtime_path, "w");
+    if (fp) {
+        fprintf(fp, "%llu\n", (unsigned long long)psp_mtime);
+        fclose(fp);
+    }
+}
+
 uint64_t saves_get_mtime(const char *game_id) {
     char path[MAX_PATH_LEN];
     uint64_t newest = 0;
 
+    // Check for stored sync timestamp (written after download)
+    char mtime_path[MAX_PATH_LEN];
+    snprintf(mtime_path, sizeof(mtime_path), "%s/%s/.sync_mtime", g_savedata_path, game_id);
+    struct stat sync_st;
+    uint64_t stored_mtime = 0;
+    time_t sync_file_time = 0;
+    if (stat(mtime_path, &sync_st) == 0) {
+        sync_file_time = sync_st.st_mtime;
+        FILE *fp = fopen(mtime_path, "r");
+        if (fp) {
+            char buf[32];
+            if (fgets(buf, sizeof(buf), fp)) {
+                stored_mtime = strtoull(buf, NULL, 10);
+            }
+            fclose(fp);
+        }
+    }
+
     snprintf(path, sizeof(path), "%s/%s", g_savedata_path, game_id);
     DIR *dir = opendir(path);
-    if (!dir) return 0;
+    if (!dir) return stored_mtime;
 
+    int locally_modified = 0;
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL) {
         if (entry->d_name[0] == '.') continue;
@@ -521,13 +550,22 @@ uint64_t saves_get_mtime(const char *game_id) {
 
         struct stat st;
         if (stat(fpath, &st) == 0 && S_ISREG(st.st_mode)) {
-            // Convert to PSP-style timestamp for consistency
             uint64_t mtime = unix_to_psp_timestamp(st.st_mtime);
             if (mtime > newest) newest = mtime;
+            // Check if any file was modified after the sync marker
+            if (sync_file_time > 0 && st.st_mtime > sync_file_time + 2) {
+                locally_modified = 1;
+            }
         }
     }
 
     closedir(dir);
+
+    // Use stored timestamp if save hasn't been locally modified since download
+    if (stored_mtime > 0 && !locally_modified) {
+        return stored_mtime;
+    }
+
     return newest;
 }
 

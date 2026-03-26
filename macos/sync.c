@@ -104,6 +104,7 @@ static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCa
         if (ret == 0) {
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
+            saves_write_sync_mtime(entry->game_id, entry->modified);
         }
         return ret;
     }
@@ -129,6 +130,9 @@ static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCa
             entry->exists_local = 1;
             entry->action = SYNC_ACTION_NONE;
             saves_calc_hash(entry->game_id, entry->hash);
+
+            // Store remote's timestamp so next sync doesn't think local is newer
+            saves_write_sync_mtime(entry->game_id, entry->modified);
         }
         return ret;
     }
