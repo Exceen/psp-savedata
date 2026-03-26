@@ -24,4 +24,7 @@ int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size);
 // Get modification time of save (newest file in directory)
 uint64_t saves_get_mtime(const char *game_id);
 
+// Look up title from sync rules, returns NULL if not found
+const char* saves_get_rule_title(const char *game_id);
+
 #endif

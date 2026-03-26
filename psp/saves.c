@@ -123,6 +123,12 @@ static SyncRule* rules_find(const char *game_id) {
     return NULL;
 }
 
+const char* saves_get_rule_title(const char *game_id) {
+    SyncRule *r = rules_find(game_id);
+    if (r && r->title[0]) return r->title;
+    return NULL;
+}
+
 static void rules_add(const char *game_id, int sync) {
     if (rules_count >= MAX_RULES) return;
 
