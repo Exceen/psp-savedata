@@ -520,6 +520,20 @@ void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime) {
     }
 }
 
+uint64_t saves_get_sync_mtime(const char *game_id) {
+    char mtime_path[MAX_PATH_LEN];
+    snprintf(mtime_path, sizeof(mtime_path), "%s/%s/.sync_mtime", g_savedata_path, game_id);
+    FILE *fp = fopen(mtime_path, "r");
+    if (!fp) return 0;
+    char buf[32];
+    uint64_t val = 0;
+    if (fgets(buf, sizeof(buf), fp)) {
+        val = strtoull(buf, NULL, 10);
+    }
+    fclose(fp);
+    return val;
+}
+
 uint64_t saves_get_mtime(const char *game_id) {
     char path[MAX_PATH_LEN];
     uint64_t newest = 0;

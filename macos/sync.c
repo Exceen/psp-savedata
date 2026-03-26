@@ -37,17 +37,25 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
             }
 
             if (strcmp(local_entry->hash, remote_entry->hash) != 0) {
-                // Different! Compare timestamps (newest wins)
-                if (local_entry->modified > remote_entry->modified) {
-                    local_entry->action = SYNC_ACTION_UPLOAD;
-                } else if (remote_entry->modified > local_entry->modified) {
+                // Different! Check if server changed since our last sync
+                uint64_t last_synced = saves_get_sync_mtime(local_entry->game_id);
+                if (last_synced > 0 && remote_entry->modified > last_synced) {
+                    // Server got a newer save from another device → download
                     local_entry->action = SYNC_ACTION_DOWNLOAD;
-                    // Update with remote info for display
                     local_entry->modified = remote_entry->modified;
-                } else {
-                    // Same timestamp but different hash - conflict
-                    // Default to upload (local wins on tie)
+                } else if (last_synced > 0) {
+                    // Server unchanged or older → upload our local changes
                     local_entry->action = SYNC_ACTION_UPLOAD;
+                } else {
+                    // No sync history, fall back to timestamp comparison
+                    if (local_entry->modified > remote_entry->modified) {
+                        local_entry->action = SYNC_ACTION_UPLOAD;
+                    } else if (remote_entry->modified > local_entry->modified) {
+                        local_entry->action = SYNC_ACTION_DOWNLOAD;
+                        local_entry->modified = remote_entry->modified;
+                    } else {
+                        local_entry->action = SYNC_ACTION_UPLOAD;
+                    }
                 }
             }
             // If hashes match, action stays NONE
