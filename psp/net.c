@@ -420,38 +420,69 @@ int net_init(void) {
     ui_print(0, 0, "Connecting");
     ui_set_color(COLOR_WHITE);
     ui_printf(0, 2, "Network: %s", profileName);
-    ui_print(0, 4, "Please wait...");
+    ui_status("O: Cancel");
 
-    ret = sceNetApctlConnect(conn);
-    if (ret < 0) {
-        ui_error("Connection failed");
-        return NET_ERROR_CONNECT;
-    }
-
-    // Wait for connection with progress indicator
-    int state = 0;
-    int timeout = 0;
+    // Try to connect up to max_attempts times, O cancels while waiting
+    const int max_attempts = 5;
     const char *progress = "|/-\\";
-    while (timeout < 200) {  // 200 * 50ms = 10 seconds
-        ret = sceNetApctlGetState(&state);
-        if (ret < 0) {
-            sceNetApctlDisconnect();
-            ui_error("Connection error");
-            return NET_ERROR_CONNECT;
+    const char *last_error = "Connection failed";
+    int result = NET_ERROR_CONNECT;
+    int state = 0;
+    uint32_t btn_old = ui_read_buttons();
+    int cancelled = 0;
+
+    for (int attempt = 1; attempt <= max_attempts && !cancelled; attempt++) {
+        ui_printf(0, 4, "Please wait... (attempt %d/%d)   ", attempt, max_attempts);
+
+        state = 0;
+        if (sceNetApctlConnect(conn) < 0) {
+            last_error = "Connection failed";
+            result = NET_ERROR_CONNECT;
+        } else {
+            // Wait for connection with progress indicator
+            int timeout = 0;
+            while (timeout < 200) {  // 200 * 50ms = 10 seconds
+                uint32_t btn = ui_read_buttons();
+                if ((btn & PSP_CTRL_CIRCLE) && !(btn_old & PSP_CTRL_CIRCLE)) {
+                    cancelled = 1;
+                    break;
+                }
+                btn_old = btn;
+
+                if (sceNetApctlGetState(&state) < 0) {
+                    last_error = "Connection error";
+                    result = NET_ERROR_CONNECT;
+                    break;
+                }
+
+                // Show spinner
+                ui_printf(14, 4, "%c", progress[timeout % 4]);
+
+                if (state == 4) break;
+                sceKernelDelayThread(50 * 1000);
+                timeout++;
+            }
+            if (state == 4) break;
+            if (timeout >= 200) {
+                last_error = "Connection timeout";
+                result = NET_ERROR_TIMEOUT;
+            }
         }
 
-        // Show spinner
-        ui_printf(14, 4, "%c", progress[timeout % 4]);
-
-        if (state == 4) break;
-        sceKernelDelayThread(50 * 1000);
-        timeout++;
+        // Reset the connection before the next attempt
+        sceNetApctlDisconnect();
+        if (!cancelled && attempt < max_attempts) {
+            sceKernelDelayThread(1000 * 1000);
+        }
     }
 
     if (state != 4) {
-        sceNetApctlDisconnect();
-        ui_error("Connection timeout");
-        return NET_ERROR_TIMEOUT;
+        if (cancelled) {
+            ui_error("Connection cancelled");
+            return NET_ERROR_CONNECT;
+        }
+        ui_error(last_error);
+        return result;
     }
 
     // Show success with IP
