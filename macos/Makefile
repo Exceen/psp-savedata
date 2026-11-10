@@ -1,7 +1,7 @@
 # SaveData Sync - macOS CLI Tool
 
 TARGET = savedata-sync
-SRCS = main.c config.c saves.c sync.c net.c
+SRCS = main.c config.c saves.c sync.c net.c files.c
 OBJS = $(SRCS:.c=.o)
 
 CC = cc
@@ -37,5 +37,6 @@ install: $(TARGET)
 main.o: main.c types.h config.h saves.h sync.h net.h
 config.o: config.c config.h
 saves.o: saves.c saves.h config.h types.h
-sync.o: sync.c sync.h saves.h net.h types.h
+sync.o: sync.c sync.h saves.h net.h types.h files.h
+files.o: files.c files.h config.h saves.h net.h sync.h types.h
 net.o: net.c net.h config.h types.h

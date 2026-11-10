@@ -94,7 +94,7 @@ void net_shutdown(void) {
     curl_global_cleanup();
 }
 
-int net_fetch_saves(SaveList *list) {
+static int fetch_list(const char *endpoint, SaveList *list) {
     CURL *curl;
     CURLcode res;
     char url[512];
@@ -115,7 +115,7 @@ int net_fetch_saves(SaveList *list) {
         return NET_ERROR_INIT;
     }
 
-    snprintf(url, sizeof(url), "http://%s:%d/saves", g_config.host, g_config.port);
+    snprintf(url, sizeof(url), "http://%s:%d/%s", g_config.host, g_config.port, endpoint);
     snprintf(auth_header, sizeof(auth_header), "X-API-Key: %s", g_config.api_key);
 
     headers = curl_slist_append(headers, auth_header);
@@ -217,7 +217,8 @@ int net_fetch_saves(SaveList *list) {
     return 0;
 }
 
-int net_upload_save(const char *game_id, const uint8_t *data, uint32_t size, uint64_t modified) {
+static int upload(const char *endpoint, const char *content_type, const char *game_id,
+                  const uint8_t *data, uint32_t size, uint64_t modified) {
     CURL *curl;
     CURLcode res;
     char url[512];
@@ -237,12 +238,14 @@ int net_upload_save(const char *game_id, const uint8_t *data, uint32_t size, uin
     }
 
     // Send timestamp as query parameter (like PSP does)
-    snprintf(url, sizeof(url), "http://%s:%d/saves/%s?modified=%llu",
-             g_config.host, g_config.port, game_id, (unsigned long long)modified);
+    snprintf(url, sizeof(url), "http://%s:%d/%s/%s?modified=%llu",
+             g_config.host, g_config.port, endpoint, game_id, (unsigned long long)modified);
     snprintf(auth_header, sizeof(auth_header), "X-API-Key: %s", g_config.api_key);
 
     headers = curl_slist_append(headers, auth_header);
-    headers = curl_slist_append(headers, "Content-Type: application/zip");
+    char type_header[128];
+    snprintf(type_header, sizeof(type_header), "Content-Type: %s", content_type);
+    headers = curl_slist_append(headers, type_header);
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -273,7 +276,7 @@ int net_upload_save(const char *game_id, const uint8_t *data, uint32_t size, uin
     return http_code;
 }
 
-int net_download_save(const char *game_id, uint8_t **data, uint32_t *size) {
+static int download(const char *endpoint, const char *game_id, uint8_t **data, uint32_t *size) {
     CURL *curl;
     CURLcode res;
     char url[512];
@@ -292,7 +295,7 @@ int net_download_save(const char *game_id, uint8_t **data, uint32_t *size) {
         return NET_ERROR_INIT;
     }
 
-    snprintf(url, sizeof(url), "http://%s:%d/saves/%s", g_config.host, g_config.port, game_id);
+    snprintf(url, sizeof(url), "http://%s:%d/%s/%s", g_config.host, g_config.port, endpoint, game_id);
     snprintf(auth_header, sizeof(auth_header), "X-API-Key: %s", g_config.api_key);
 
     headers = curl_slist_append(headers, auth_header);
@@ -325,4 +328,28 @@ int net_download_save(const char *game_id, uint8_t **data, uint32_t *size) {
     *size = response.size;
 
     return 0;
+}
+
+int net_fetch_saves(SaveList *list) {
+    return fetch_list("saves", list);
+}
+
+int net_upload_save(const char *game_id, const uint8_t *data, uint32_t size, uint64_t modified) {
+    return upload("saves", "application/zip", game_id, data, size, modified);
+}
+
+int net_download_save(const char *game_id, uint8_t **data, uint32_t *size) {
+    return download("saves", game_id, data, size);
+}
+
+int net_fetch_files(SaveList *list) {
+    return fetch_list("files", list);
+}
+
+int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified) {
+    return upload("files", "application/octet-stream", name, data, size, modified);
+}
+
+int net_download_file(const char *name, uint8_t **data, uint32_t *size) {
+    return download("files", name, data, size);
 }

@@ -25,6 +25,7 @@ typedef struct {
     int exists_local;
     int exists_remote;
     SyncAction action;
+    int is_file;            // 1 = single file from savedata-sync-files.conf
 } SaveEntry;
 
 typedef struct {

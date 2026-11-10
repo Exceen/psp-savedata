@@ -1,0 +1,24 @@
+#ifndef FILES_H
+#define FILES_H
+
+#include "types.h"
+#include "sync.h"
+
+// Single-file sync, the macOS side of psp/files.c.
+// savedata-sync-files.conf (next to the executable) lists one file per line:
+//   key=/path/to/file      (~ is expanded; same keys as on the PSP)
+// The key is the file's name on the server (/files/<key>).
+
+// Load savedata-sync-files.conf; returns the number of entries (0 if none / no file)
+int files_load_config(void);
+
+// Scan the configured files (hash, size, PSP-style mtime); missing files are left out
+int files_scan_local(SaveList *list);
+
+// Add sync entries for the configured files to result (remote keys not in the config are ignored)
+int files_compare(SaveList *local, SaveList *remote, SaveList *result);
+
+// Upload or download one file entry (entry->is_file)
+int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallback callback);
+
+#endif

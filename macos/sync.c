@@ -5,6 +5,7 @@
 #include "sync.h"
 #include "saves.h"
 #include "net.h"
+#include "files.h"
 
 int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
     memset(result, 0, sizeof(*result));
@@ -96,6 +97,10 @@ static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCa
 
     if (entry->action == SYNC_ACTION_NONE || entry->action == SYNC_ACTION_SKIP) {
         return 0;
+    }
+
+    if (entry->is_file) {
+        return files_sync_entry(entry, current, total, callback);
     }
 
     if (entry->action == SYNC_ACTION_UPLOAD) {

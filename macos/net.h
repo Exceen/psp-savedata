@@ -18,4 +18,9 @@ int net_upload_save(const char *game_id, const uint8_t *data, uint32_t size, uin
 // Download a save from the server
 int net_download_save(const char *game_id, uint8_t **data, uint32_t *size);
 
+// Same for single files (server /files endpoints, see savedata-sync-files.conf)
+int net_fetch_files(SaveList *list);
+int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified);
+int net_download_file(const char *name, uint8_t **data, uint32_t *size);
+
 #endif

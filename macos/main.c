@@ -8,6 +8,7 @@
 #include "saves.h"
 #include "sync.h"
 #include "net.h"
+#include "files.h"
 
 // ANSI color codes
 #define COLOR_RESET   "\033[0m"
@@ -20,6 +21,8 @@
 static SaveList local_saves;
 static SaveList remote_saves;
 static SaveList combined_saves;
+static SaveList local_files;
+static SaveList remote_files;
 
 static void clear_line(void) {
     printf("\r\033[K");
@@ -61,6 +64,8 @@ static void print_usage(const char *progname) {
     printf("  port=<server port>\n");
     printf("  api_key=<your API key>\n");
     printf("  savedata_path=<path to PPSSPP SAVEDATA>\n");
+    printf("\nOptional savedata-sync-files.conf syncs single files (same keys as on the PSP):\n");
+    printf("  <key>=<path to file>\n");
 }
 
 int main(int argc, char *argv[]) {
@@ -121,6 +126,21 @@ int main(int argc, char *argv[]) {
     printf("Comparing...\n");
     memset(&combined_saves, 0, sizeof(combined_saves));
     sync_compare(&local_saves, &remote_saves, &combined_saves);
+
+    // Single files from savedata-sync-files.conf (optional)
+    int file_count = files_load_config();
+    if (file_count > 0) {
+        files_scan_local(&local_files);
+        memset(&remote_files, 0, sizeof(remote_files));
+        ret = net_fetch_files(&remote_files);
+        if (ret != 0) {
+            fprintf(stderr, "%sWarning:%s Could not fetch remote files (code: %d), skipping file sync\n",
+                    COLOR_YELLOW, COLOR_RESET, ret);
+        } else {
+            printf("Files: %d configured, %d local\n", file_count, local_files.count);
+            files_compare(&local_files, &remote_files, &combined_saves);
+        }
+    }
 
     int pending = sync_count_pending(&combined_saves);
     int skip_count = 0;

@@ -20,3 +20,6 @@
 
 # Rules files (user-specific)
 **/savedata-sync-rules.txt
+# File sync config + state (user-specific)
+**/savedata-sync-files.conf
+**/savedata-sync-files.state

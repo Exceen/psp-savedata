@@ -1,6 +1,8 @@
 #ifndef SAVES_H
 #define SAVES_H
 
+#include <time.h>
+
 #include "types.h"
 
 // Callback for scan progress: current index, total count, game_id, title (may be empty)
@@ -32,5 +34,11 @@ const char* saves_get_rule_title(const char *game_id);
 
 // Get the stored server timestamp from last sync (0 if none)
 uint64_t saves_get_sync_mtime(const char *game_id);
+
+// SHA256 (hex) of a single file's raw content
+int saves_hash_file(const char *path, char *hash_out);
+
+// Convert Unix timestamp to the PSP-style timestamp used by the server
+uint64_t unix_to_psp_timestamp(time_t unix_time);
 
 #endif
