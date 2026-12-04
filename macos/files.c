@@ -11,7 +11,8 @@
 #include "net.h"
 
 #define FILES_CONFIG_FILENAME "savedata-sync-files.conf"
-// key=server timestamp of the last sync, the files' counterpart of a save's .sync_mtime
+// key=<server timestamp of the last sync> <hash of the synced content>, the files' counterpart
+// of a save's .sync_mtime (the hash is missing in lines written by older versions)
 #define FILES_STATE_FILENAME "savedata-sync-files.state"
 
 #define MAX_FILE_ENTRIES 32
@@ -104,10 +105,12 @@ int files_load_config(void) {
 // Last-sync timestamps (savedata-sync-files.state)
 // ----------------------------------------------------------------------------
 
-static uint64_t state_get(const char *key) {
+// Returns the last sync timestamp; hash_out (HASH_LEN, may be NULL) gets the synced hash or ""
+static uint64_t state_get(const char *key, char *hash_out) {
     char state_path[MAX_PATH_LEN];
     config_get_path(state_path, sizeof(state_path), FILES_STATE_FILENAME);
 
+    if (hash_out) hash_out[0] = '\0';
     FILE *fp = fopen(state_path, "r");
     if (!fp) return 0;
 
@@ -116,7 +119,17 @@ static uint64_t state_get(const char *key) {
     size_t key_len = strlen(key);
     while (fgets(line, sizeof(line), fp)) {
         if (strncmp(line, key, key_len) == 0 && line[key_len] == '=') {
-            val = strtoull(line + key_len + 1, NULL, 10);
+            char *rest = NULL;
+            val = strtoull(line + key_len + 1, &rest, 10);
+            if (hash_out && rest && *rest == ' ') {
+                rest++;
+                int n = 0;
+                while (n < HASH_LEN - 1 && rest[n] && rest[n] != '\n' && rest[n] != '\r') {
+                    hash_out[n] = rest[n];
+                    n++;
+                }
+                hash_out[n] = '\0';
+            }
             break;
         }
     }
@@ -124,7 +137,7 @@ static uint64_t state_get(const char *key) {
     return val;
 }
 
-static void state_set(const char *key, uint64_t value) {
+static void state_set(const char *key, uint64_t value, const char *hash) {
     char state_path[MAX_PATH_LEN];
     config_get_path(state_path, sizeof(state_path), FILES_STATE_FILENAME);
 
@@ -145,7 +158,7 @@ static void state_set(const char *key, uint64_t value) {
     fp = fopen(state_path, "w");
     if (!fp) return;
     for (int i = 0; i < count; i++) fputs(lines[i], fp);
-    fprintf(fp, "%s=%llu\n", key, (unsigned long long)value);
+    fprintf(fp, "%s=%llu %s\n", key, (unsigned long long)value, hash);
     fclose(fp);
 }
 
@@ -546,8 +559,11 @@ int files_compare(SaveList *local, SaveList *remote, SaveList *result) {
             e->action = SYNC_ACTION_DOWNLOAD;
         } else if (strcmp(l->hash, r->hash) != 0) {
             // Same rules as for saves (sync.c), with the last sync stored in the state file
-            uint64_t last_synced = state_get(key);
+            char synced_hash[HASH_LEN];
+            uint64_t last_synced = state_get(key, synced_hash);
             if (last_synced > 0 && r->modified > last_synced) {
+                // Local content differs from what was synced last time: local changes too
+                e->conflict = synced_hash[0] && strcmp(synced_hash, l->hash) != 0;
                 e->action = SYNC_ACTION_DOWNLOAD;
                 e->modified = r->modified;
             } else if (last_synced > 0) {
@@ -559,6 +575,9 @@ int files_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 e->action = SYNC_ACTION_UPLOAD;
             }
         }
+
+        // After a download the local content is the server's: store that hash in the state file
+        if (e->action == SYNC_ACTION_DOWNLOAD && r) strcpy(e->hash, r->hash);
 
         result->count++;
     }
@@ -638,7 +657,7 @@ int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallb
             if (entry->action == SYNC_ACTION_UPLOAD) entry->exists_remote = 1;
             else entry->exists_local = 1;
             entry->action = SYNC_ACTION_NONE;
-            state_set(entry->game_id, entry->modified);
+            state_set(entry->game_id, entry->modified, entry->hash);
         }
         return ret;
     }
@@ -651,7 +670,7 @@ int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallb
         if (ret == 0) {
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
-            state_set(entry->game_id, entry->modified);
+            state_set(entry->game_id, entry->modified, entry->hash);
         }
         return ret;
     }
@@ -665,7 +684,7 @@ int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallb
         if (ret == 0) {
             entry->exists_local = 1;
             entry->action = SYNC_ACTION_NONE;
-            state_set(entry->game_id, entry->modified);
+            state_set(entry->game_id, entry->modified, entry->hash);
         }
         return ret;
     }

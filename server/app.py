@@ -427,6 +427,14 @@ def get_files_dir() -> Path:
     return path
 
 
+def is_valid_file_name(name: str) -> bool:
+    """Valid /files name: prevents path traversal and collisions with the
+    metadata files (<name>.json) and the backups directory in the files dir."""
+    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+        return False
+    return not name.endswith(".json") and name != "backups"
+
+
 def get_file_backups_dir(name: str) -> Path:
     """Get and ensure backups directory for a file exists."""
     path = get_files_dir() / "backups" / name
@@ -536,8 +544,8 @@ def list_files():
 @require_api_key
 def download_file(name: str):
     """Download a raw file."""
-    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
-        return jsonify({"error": "Invalid file name"}), 400
+    if not is_valid_file_name(name):
+        return jsonify({"error": "Invalid file name (letters, digits, - _ . only; not *.json or 'backups')"}), 400
 
     files_dir = get_files_dir()
     file_path = files_dir / name
@@ -557,8 +565,8 @@ def download_file(name: str):
 @require_api_key
 def upload_file(name: str):
     """Upload a raw file."""
-    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
-        return jsonify({"error": "Invalid file name"}), 400
+    if not is_valid_file_name(name):
+        return jsonify({"error": "Invalid file name (letters, digits, - _ . only; not *.json or 'backups')"}), 400
 
     content_length = request.content_length or 0
     if content_length > config.MAX_SAVE_SIZE:
@@ -590,8 +598,8 @@ def upload_file(name: str):
 @require_api_key
 def delete_file(name: str):
     """Delete a file."""
-    if not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
-        return jsonify({"error": "Invalid file name"}), 400
+    if not is_valid_file_name(name):
+        return jsonify({"error": "Invalid file name (letters, digits, - _ . only; not *.json or 'backups')"}), 400
 
     files_dir = get_files_dir()
     file_path = files_dir / name

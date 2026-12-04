@@ -94,6 +94,8 @@ static int do_sync(void) {
 
     ui_status("Comparing saves...");
 
+    sync_state_load(SYNC_STATE_SAVES);
+
     ret = sync_compare(&local_saves, &remote_saves, &combined_saves);
     if (ret < 0) {
         ui_error("Failed to compare saves");
@@ -215,7 +217,19 @@ static int do_file_sync(void) {
         }
     }
 
+    // Keep only keys this PSP has configured; other devices may sync more files,
+    // which we have no path for (they would show up as a failing DOWNLOAD)
+    int kept = 0;
+    for (int i = 0; i < remote_files.count; i++) {
+        if (files_is_configured(remote_files.entries[i].game_id)) {
+            remote_files.entries[kept++] = remote_files.entries[i];
+        }
+    }
+    remote_files.count = kept;
+
     ui_status("Comparing files...");
+
+    sync_state_load(SYNC_STATE_FILES);
 
     ret = sync_compare(&local_files, &remote_files, &combined_files);
     if (ret < 0) {
@@ -281,6 +295,7 @@ static int do_file_sync(void) {
 
             if (ret == 0) {
                 entry->action = SYNC_ACTION_NONE;
+                sync_state_set(entry->game_id, entry->hash);  // server now has our content
                 success++;
             } else {
                 errors++;
@@ -306,12 +321,15 @@ static int do_file_sync(void) {
 
             if (ret == 0) {
                 entry->action = SYNC_ACTION_NONE;
+                sync_state_set(entry->game_id, entry->remote_hash);  // server's content (see sync.c)
                 success++;
             } else {
                 errors++;
             }
         }
     }
+
+    sync_state_save();
 
     // Show results
     ui_clear();

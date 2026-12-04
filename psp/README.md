@@ -44,6 +44,11 @@ This produces `EBOOT.PBP`.
    after testing; a flipped row is marked with `*`)
 6. Press X to sync the rows that are switched on
 
+The direction is chosen by what changed since the last sync (remembered in
+`savedata-sync-saves.state` / `savedata-sync-files.state` next to the EBOOT). A row marked `!`
+changed on the PSP AND on the server: syncing it overwrites one side, so X asks for confirmation.
+Without sync history (first sync) the newer timestamp wins.
+
 ### Sync Files
 
 "Sync Files" syncs the entries of `savedata-sync-files.conf` (next to the EBOOT), one per line:

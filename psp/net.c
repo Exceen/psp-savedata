@@ -206,16 +206,30 @@ static int http_request(const char *method, const char *path,
         }
     }
 
-    // Get Content-Length if present
+    // Get Content-Length if present (header names are case-insensitive)
     uint32_t content_length = 0;
-    char *cl_header = strstr(resp_header_buf, "Content-Length:");
-    if (!cl_header) cl_header = strstr(resp_header_buf, "content-length:");
-    if (cl_header) {
-        content_length = (uint32_t)atoi(cl_header + 15);
+    int has_content_length = 0;
+    for (char *line = resp_header_buf; line && line < header_end; ) {
+        const char *name = "content-length:";
+        int i = 0;
+        while (name[i] && (line[i] | 0x20) == name[i]) i++;
+        if (!name[i]) {
+            content_length = (uint32_t)atoi(line + i);
+            has_content_length = 1;
+            break;
+        }
+        line = strstr(line, "\r\n");
+        if (line) line += 2;
     }
 
     if (status_code == 401 || status_code == 403) {
         ret = NET_ERROR_AUTH;
+        goto cleanup;
+    }
+
+    // A 200 reply whose body we need must say how long it is (no chunked replies)
+    // and must not be empty, otherwise a download would look like an empty file
+    if (response && response_len && status_code == 200 && (!has_content_length || content_length == 0)) {
         goto cleanup;
     }
 
@@ -241,6 +255,11 @@ static int http_request(const char *method, const char *path,
             bytes = recv(sock, resp_buf + total_read, content_length - total_read, 0);
             if (bytes <= 0) break;
             total_read += bytes;
+        }
+
+        // Connection dropped or timed out before the whole body arrived
+        if (total_read != content_length) {
+            goto cleanup;
         }
         resp_buf[total_read] = '\0';
 

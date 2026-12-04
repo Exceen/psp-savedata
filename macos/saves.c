@@ -869,9 +869,69 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     return 0;
 }
 
+// A save ZIP only holds plain file names (saves have no subfolders); anything
+// else could write outside the save folder
+static int is_safe_save_name(const char *name) {
+    if (!name[0] || strchr(name, '/') || strchr(name, '\\')) return 0;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+    return 1;
+}
+
+// Walk the local headers; with write_dir == NULL only check the ZIP.
+// Only stored entries with sizes in the header are accepted (what the clients write).
+// Returns the number of files, or -1 if the ZIP is broken or unsafe.
+static int save_zip_walk(const uint8_t *buffer, uint32_t size, const char *write_dir) {
+    char filename[256];
+    char filepath[MAX_PATH_LEN];
+    const uint8_t *ptr = buffer;
+    const uint8_t *end = buffer + size;
+    int files = 0;
+
+    while (ptr + sizeof(ZipLocalHeader) <= end) {
+        ZipLocalHeader lh;
+        memcpy(&lh, ptr, sizeof(lh));
+
+        if (lh.signature != ZIP_LOCAL_HEADER_SIG) {
+            // Local entries end where the central directory starts
+            if (lh.signature != ZIP_CENTRAL_HEADER_SIG && lh.signature != ZIP_END_CENTRAL_SIG) return -1;
+            break;
+        }
+        ptr += sizeof(lh);
+
+        if (ptr + lh.filename_len + lh.extra_len + lh.compressed_size > end) return -1;
+        if (lh.compression != 0 || (lh.flags & 0x08) || lh.compressed_size != lh.uncompressed_size) return -1;
+        if (lh.filename_len == 0 || lh.filename_len >= sizeof(filename)) return -1;
+
+        memcpy(filename, ptr, lh.filename_len);
+        filename[lh.filename_len] = '\0';
+        ptr += lh.filename_len + lh.extra_len;
+
+        // Skip directory entries
+        if (filename[lh.filename_len - 1] != '/') {
+            if (!is_safe_save_name(filename)) return -1;
+
+            if (write_dir) {
+                snprintf(filepath, sizeof(filepath), "%s/%s", write_dir, filename);
+                FILE *fp = fopen(filepath, "wb");
+                if (!fp) return -1;
+                size_t w = fwrite(ptr, 1, lh.uncompressed_size, fp);
+                if (fclose(fp) != 0 || w != lh.uncompressed_size) return -1;
+            }
+            files++;
+        }
+
+        ptr += lh.compressed_size;
+    }
+
+    return files;
+}
+
 int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size) {
     char dirpath[MAX_PATH_LEN];
     char filepath[MAX_PATH_LEN];
+
+    // Check the whole ZIP before deleting anything: a broken download must not wipe the save
+    if (save_zip_walk(buffer, size, NULL) <= 0) return -1;
 
     snprintf(dirpath, sizeof(dirpath), "%s/%s", g_savedata_path, game_id);
 
@@ -890,40 +950,5 @@ int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size) {
     // Create directory if it doesn't exist
     mkdir(dirpath, 0755);
 
-    const uint8_t *ptr = buffer;
-    const uint8_t *end = buffer + size;
-
-    while (ptr + sizeof(ZipLocalHeader) <= end) {
-        ZipLocalHeader *lh = (ZipLocalHeader*)ptr;
-
-        if (lh->signature != ZIP_LOCAL_HEADER_SIG) break;
-
-        ptr += sizeof(ZipLocalHeader);
-
-        if (ptr + lh->filename_len + lh->extra_len + lh->compressed_size > end) break;
-
-        // Get filename
-        char filename[256];
-        int namelen = lh->filename_len < 255 ? lh->filename_len : 255;
-        memcpy(filename, ptr, namelen);
-        filename[namelen] = '\0';
-        ptr += lh->filename_len + lh->extra_len;
-
-        // Skip directories
-        if (filename[namelen - 1] == '/') {
-            continue;
-        }
-
-        // Write file
-        snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, filename);
-        FILE *fp = fopen(filepath, "wb");
-        if (fp) {
-            fwrite(ptr, 1, lh->uncompressed_size, fp);
-            fclose(fp);
-        }
-
-        ptr += lh->compressed_size;
-    }
-
-    return 0;
+    return save_zip_walk(buffer, size, dirpath) > 0 ? 0 : -1;
 }

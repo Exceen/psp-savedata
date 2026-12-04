@@ -26,6 +26,38 @@ static SyncRule rules[MAX_RULES];
 static int rules_count = 0;
 static int rules_dirty = 0;
 
+// Parse one line of the rules file: Y|game_id or Y|game_id|title
+static void rules_parse_line(char *line, int line_pos) {
+    line[line_pos] = '\0';
+
+    // Skip comment lines
+    if (line[0] == '#') return;
+
+    if (line_pos >= 3 && line[1] == '|') {
+        SyncRule *r = &rules[rules_count];
+        r->sync = (line[0] == 'Y' || line[0] == 'y') ? 1 : 0;
+        r->title[0] = '\0';
+
+        // Find second | for title
+        char *title_start = strchr(&line[2], '|');
+        if (title_start) {
+            *title_start = '\0';
+            title_start++;
+            strncpy(r->title, title_start, TITLE_LEN - 1);
+            r->title[TITLE_LEN - 1] = '\0';
+            // Trim trailing whitespace/control chars from title
+            int len = strlen(r->title);
+            while (len > 0 && (unsigned char)r->title[len-1] <= ' ') {
+                r->title[--len] = '\0';
+            }
+        }
+
+        strncpy(r->game_id, &line[2], GAME_ID_LEN - 1);
+        r->game_id[GAME_ID_LEN - 1] = '\0';
+        rules_count++;
+    }
+}
+
 static void rules_load(void) {
     char rules_path[MAX_PATH_LEN];
     config_get_path(rules_path, sizeof(rules_path), RULES_FILENAME);
@@ -41,45 +73,15 @@ static void rules_load(void) {
 
     while (sceIoRead(fd, &ch, 1) == 1 && rules_count < MAX_RULES) {
         if (ch == '\n' || ch == '\r') {
-            if (line_pos > 0) {
-                line[line_pos] = '\0';
-
-                // Skip comment lines
-                if (line[0] == '#') {
-                    line_pos = 0;
-                    continue;
-                }
-
-                // Parse: Y|game_id or Y|game_id|title
-                if (line_pos >= 3 && line[1] == '|') {
-                    SyncRule *r = &rules[rules_count];
-                    r->sync = (line[0] == 'Y' || line[0] == 'y') ? 1 : 0;
-                    r->title[0] = '\0';
-
-                    // Find second | for title
-                    char *title_start = strchr(&line[2], '|');
-                    if (title_start) {
-                        *title_start = '\0';
-                        title_start++;
-                        strncpy(r->title, title_start, TITLE_LEN - 1);
-                        r->title[TITLE_LEN - 1] = '\0';
-                        // Trim trailing whitespace/control chars from title
-                        int len = strlen(r->title);
-                        while (len > 0 && (unsigned char)r->title[len-1] <= ' ') {
-                            r->title[--len] = '\0';
-                        }
-                    }
-
-                    strncpy(r->game_id, &line[2], GAME_ID_LEN - 1);
-                    r->game_id[GAME_ID_LEN - 1] = '\0';
-                    rules_count++;
-                }
-            }
+            if (line_pos > 0) rules_parse_line(line, line_pos);
             line_pos = 0;
         } else if (line_pos < 511) {
             line[line_pos++] = ch;
         }
     }
+
+    // Last line without a trailing newline
+    if (line_pos > 0 && rules_count < MAX_RULES) rules_parse_line(line, line_pos);
 
     sceIoClose(fd);
 }
@@ -773,49 +775,74 @@ int saves_pack(const char *game_id, uint8_t **buffer, uint32_t *size) {
     return 0;
 }
 
+// A save ZIP only holds plain file names (saves have no subfolders); anything
+// else could write outside the save folder
+static int is_safe_save_name(const char *name) {
+    if (!name[0] || strchr(name, '/') || strchr(name, '\\') || strchr(name, ':')) return 0;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+    return 1;
+}
+
+// Walk the local headers; with write_dir == NULL only check the ZIP.
+// Only stored entries with sizes in the header are accepted (what the clients write).
+// Returns the number of files, or -1 if the ZIP is broken or unsafe.
+static int save_zip_walk(const uint8_t *buffer, uint32_t size, const char *write_dir) {
+    char filename[256];
+    char filepath[512];
+    const uint8_t *ptr = buffer;
+    const uint8_t *end = buffer + size;
+    int files = 0;
+
+    while (ptr + sizeof(ZipLocalHeader) <= end) {
+        ZipLocalHeader lh;
+        memcpy(&lh, ptr, sizeof(lh));
+
+        if (lh.signature != ZIP_LOCAL_HEADER_SIG) {
+            // Local entries end where the central directory starts
+            if (lh.signature != ZIP_CENTRAL_HEADER_SIG && lh.signature != ZIP_END_CENTRAL_SIG) return -1;
+            break;
+        }
+        ptr += sizeof(lh);
+
+        if (ptr + lh.filename_len + lh.extra_len + lh.compressed_size > end) return -1;
+        if (lh.compression != 0 || (lh.flags & 0x08) || lh.compressed_size != lh.uncompressed_size) return -1;
+        if (lh.filename_len == 0 || lh.filename_len >= sizeof(filename)) return -1;
+
+        memcpy(filename, ptr, lh.filename_len);
+        filename[lh.filename_len] = '\0';
+        ptr += lh.filename_len + lh.extra_len;
+
+        // Skip directory entries
+        if (filename[lh.filename_len - 1] != '/') {
+            if (!is_safe_save_name(filename)) return -1;
+
+            if (write_dir) {
+                snprintf(filepath, sizeof(filepath), "%s/%s", write_dir, filename);
+                SceUID fd = sceIoOpen(filepath, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+                if (fd < 0) return -1;
+                int w = lh.uncompressed_size ? sceIoWrite(fd, ptr, lh.uncompressed_size) : 0;
+                sceIoClose(fd);
+                if (w != (int)lh.uncompressed_size) return -1;
+            }
+            files++;
+        }
+
+        ptr += lh.compressed_size;
+    }
+
+    return files;
+}
+
 int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size) {
     char dirpath[256];
-    char filepath[512];
+
+    // Check the whole ZIP before writing anything
+    if (save_zip_walk(buffer, size, NULL) <= 0) return -1;
 
     snprintf(dirpath, sizeof(dirpath), "%s/%s", SAVEDATA_PATH, game_id);
 
     // Create directory if it doesn't exist
     sceIoMkdir(dirpath, 0777);
 
-    const uint8_t *ptr = buffer;
-    const uint8_t *end = buffer + size;
-
-    while (ptr + sizeof(ZipLocalHeader) <= end) {
-        ZipLocalHeader *lh = (ZipLocalHeader*)ptr;
-
-        if (lh->signature != ZIP_LOCAL_HEADER_SIG) break;
-
-        ptr += sizeof(ZipLocalHeader);
-
-        if (ptr + lh->filename_len + lh->extra_len + lh->compressed_size > end) break;
-
-        // Get filename
-        char filename[256];
-        int namelen = lh->filename_len < 255 ? lh->filename_len : 255;
-        memcpy(filename, ptr, namelen);
-        filename[namelen] = '\0';
-        ptr += lh->filename_len + lh->extra_len;
-
-        // Skip directories
-        if (filename[namelen - 1] == '/') {
-            continue;
-        }
-
-        // Write file
-        snprintf(filepath, sizeof(filepath), "%s/%s", dirpath, filename);
-        SceUID fd = sceIoOpen(filepath, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-        if (fd >= 0) {
-            sceIoWrite(fd, ptr, lh->uncompressed_size);
-            sceIoClose(fd);
-        }
-
-        ptr += lh->compressed_size;
-    }
-
-    return 0;
+    return save_zip_walk(buffer, size, dirpath) > 0 ? 0 : -1;
 }

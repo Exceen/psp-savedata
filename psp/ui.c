@@ -135,6 +135,26 @@ MenuOption ui_main_menu(void) {
     }
 }
 
+// Warning for rows changed on this PSP AND on the server; returns 1 to sync anyway
+static int ui_confirm_conflicts(int conflicts) {
+    ui_clear();
+    ui_set_color(COLOR_RED);
+    ui_print(0, 0, "WARNING");
+    ui_set_color(COLOR_WHITE);
+    ui_printf(0, 2, "%d row(s) marked ! changed on this PSP AND on the", conflicts);
+    ui_print(0, 3, "server since the last sync.");
+    ui_print(0, 5, "UPLOAD overwrites the server's changes,");
+    ui_print(0, 6, "DOWNLOAD overwrites this PSP's changes.");
+    ui_print(0, 8, "Switch a row off ([]) to keep both sides as they are.");
+    ui_status("X: Sync anyway   O: Back to list");
+
+    while (1) {
+        uint32_t btn = ui_wait_buttons();
+        if (btn & BTN_CROSS) return 1;
+        if (btn & BTN_CIRCLE) return 0;
+    }
+}
+
 int ui_show_sync_list(SaveList *list) {
     int selected = 0;
     int scroll_offset = 0;
@@ -249,6 +269,12 @@ int ui_show_sync_list(SaveList *list) {
                 ui_print(14, row, "*");
             }
 
+            // '!' marks a row changed on this PSP AND on the server since the last sync
+            if (entry->conflict) {
+                ui_set_color(COLOR_RED);
+                ui_print(15, row, "!");
+            }
+
             // Switched-off rows are drawn gray
             if (!is_on) action_color = COLOR_GRAY;
 
@@ -314,6 +340,14 @@ int ui_show_sync_list(SaveList *list) {
         } else if (btn & BTN_CROSS) {
             // Nothing switched on: nothing to sync, stay in the list
             if (sync_count == 0) continue;
+
+            // Rows changed on both sides lose one side's changes: ask first
+            int conflicts = 0;
+            for (int i = 0; i < display_count; i++) {
+                SaveEntry *e = &list->entries[indices[i]];
+                if (e->conflict && e->action != SYNC_ACTION_NONE && e->action != SYNC_ACTION_SKIP) conflicts++;
+            }
+            if (conflicts > 0 && !ui_confirm_conflicts(conflicts)) continue;
             free(indices);
             free(orig);
             free(suggested);

@@ -15,6 +15,9 @@ int files_load_config(void);
 // Scan configured files and populate list with hashes/metadata
 int files_scan_local(SaveList *list, ScanProgressCallback cb);
 
+// 1 if the key is in savedata-sync-files.conf
+int files_is_configured(const char *key);
+
 // 1 if the key is a folder (synced via /folders as one ZIP)
 int files_is_folder(const char *key);
 

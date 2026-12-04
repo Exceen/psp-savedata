@@ -41,7 +41,10 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 // Different! Check if server changed since our last sync
                 uint64_t last_synced = saves_get_sync_mtime(local_entry->game_id);
                 if (last_synced > 0 && remote_entry->modified > last_synced) {
-                    // Server got a newer save from another device → download
+                    // Server got a newer save from another device → download.
+                    // saves_get_mtime returns the stored sync time unless files changed
+                    // after the last sync, so a different value means local changes too.
+                    local_entry->conflict = (local_entry->modified != last_synced);
                     local_entry->action = SYNC_ACTION_DOWNLOAD;
                     local_entry->modified = remote_entry->modified;
                 } else if (last_synced > 0) {

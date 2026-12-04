@@ -67,6 +67,9 @@ All endpoints (except `/health`) require `X-API-Key` header.
 | PUT | `/folders/<name>` | Upload a folder (ZIP body, relative paths inside) |
 | DELETE | `/folders/<name>` | Delete a folder |
 
+File names may only use letters, digits, `-`, `_` and `.`; names ending in `.json` and the name
+`backups` are not allowed (they collide with the server's metadata and backups).
+
 ### Examples
 
 List saves:

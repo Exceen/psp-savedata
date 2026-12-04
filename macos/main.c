@@ -202,8 +202,9 @@ int main(int argc, char *argv[]) {
                 action_color = COLOR_GREEN;
                 break;
             case SYNC_ACTION_DOWNLOAD:
-                action_str = "DOWNLOAD";
-                action_color = COLOR_YELLOW;
+                // '!' = changed here too, the download overwrites the local changes
+                action_str = e->conflict ? "DOWNLOAD!" : "DOWNLOAD";
+                action_color = e->conflict ? COLOR_RED : COLOR_YELLOW;
                 break;
             case SYNC_ACTION_SKIP:
                 action_str = "SKIP";
@@ -222,10 +223,47 @@ int main(int argc, char *argv[]) {
                COLOR_CYAN, title, COLOR_RESET);
     }
 
+    // Changed here AND on the server since the last sync: a download would lose the local changes
+    int conflicts = 0;
+    for (int i = 0; i < combined_saves.count; i++) {
+        SaveEntry *e = &combined_saves.entries[i];
+        if (e->action == SYNC_ACTION_DOWNLOAD && e->conflict) conflicts++;
+    }
+    if (conflicts > 0) {
+        printf("\n%sWarning:%s %d item(s) marked DOWNLOAD! changed here AND on the server since the last sync.\n"
+               "Downloading them overwrites the local changes (the server keeps no copy of them).\n",
+               COLOR_RED, COLOR_RESET, conflicts);
+    }
+
     if (dry_run) {
         printf("\n%sDry run - no changes made%s\n", COLOR_YELLOW, COLOR_RESET);
         net_shutdown();
         return 0;
+    }
+
+    if (conflicts > 0) {
+        int overwrite = 0;
+        if (auto_yes) {
+            printf("%s-y does not overwrite local changes: skipping them, run without -y to decide.%s\n",
+                   COLOR_YELLOW, COLOR_RESET);
+        } else {
+            printf("Overwrite the local changes with the server version? [y/N] ");
+            fflush(stdout);
+            char answer[16];
+            overwrite = fgets(answer, sizeof(answer), stdin) && (answer[0] == 'y' || answer[0] == 'Y');
+        }
+        if (!overwrite) {
+            for (int i = 0; i < combined_saves.count; i++) {
+                SaveEntry *e = &combined_saves.entries[i];
+                if (e->action == SYNC_ACTION_DOWNLOAD && e->conflict) e->action = SYNC_ACTION_NONE;
+            }
+            printf("Skipped %d item(s) with local changes.\n", conflicts);
+            if (sync_count_pending(&combined_saves) == 0) {
+                printf("Nothing left to sync.\n");
+                net_shutdown();
+                return 0;
+            }
+        }
     }
 
     // Ask for confirmation

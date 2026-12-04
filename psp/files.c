@@ -157,6 +157,10 @@ static const char* find_path_for_key(const char *key) {
     return fe ? fe->path : NULL;
 }
 
+int files_is_configured(const char *key) {
+    return find_entry_for_key(key) != NULL;
+}
+
 int files_is_folder(const char *key) {
     FileEntry *fe = find_entry_for_key(key);
     return fe ? fe->is_folder : 0;
