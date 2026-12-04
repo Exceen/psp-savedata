@@ -158,18 +158,32 @@ int ui_show_sync_list(SaveList *list) {
 
     if (display_count == 0) return 0;
 
-    // Build filtered list of only items with actions to show
+    // Build filtered list of only items with actions to show.
+    // orig[] keeps each row's action, so a row switched off (action = NONE) can be switched on again.
     int *indices = malloc(display_count * sizeof(int));
-    if (!indices) return -1;
+    SyncAction *orig = malloc(display_count * sizeof(SyncAction));
+    if (!indices || !orig) {
+        free(indices);
+        free(orig);
+        return -1;
+    }
 
     int idx = 0;
     for (int i = 0; i < list->count; i++) {
         if (list->entries[i].action != SYNC_ACTION_NONE) {
+            orig[idx] = list->entries[i].action;
             indices[idx++] = i;
         }
     }
 
     while (1) {
+        // Rows switched on (SKIP rows can't be switched)
+        sync_count = 0;
+        for (int i = 0; i < display_count; i++) {
+            SyncAction a = list->entries[indices[i]].action;
+            if (a != SYNC_ACTION_NONE && a != SYNC_ACTION_SKIP) sync_count++;
+        }
+
         ui_clear();
         ui_set_color(COLOR_CYAN);
         if (skip_count > 0) {
@@ -179,10 +193,10 @@ int ui_show_sync_list(SaveList *list) {
         }
         ui_set_color(COLOR_WHITE);
 
-        // Header - fixed columns: Action(8) | Game ID(14) | Title(remaining)
+        // Header - fixed columns: On(3) | Action(8) | Game ID(14) | Title(remaining)
         ui_set_color(COLOR_GRAY);
-        ui_print(0, 2, "  Action    Game ID         Title");
-        ui_print(0, 3, "  --------  --------------  --------------------------------");
+        ui_print(0, 2, "  On  Action    Game ID         Title");
+        ui_print(0, 3, "  --- --------  --------------  ----------------------------------");
         ui_set_color(COLOR_WHITE);
 
         // Adjust scroll
@@ -197,8 +211,9 @@ int ui_show_sync_list(SaveList *list) {
 
             const char *action_str;
             uint32_t action_color;
+            int is_on = entry->action != SYNC_ACTION_NONE;
 
-            switch (entry->action) {
+            switch (orig[scroll_offset + i]) {
                 case SYNC_ACTION_UPLOAD:
                     action_str = "UPLOAD  ";
                     action_color = COLOR_GREEN;
@@ -218,22 +233,31 @@ int ui_show_sync_list(SaveList *list) {
                 ui_print(0, row, ">");
             }
 
-            // Column 1: Action (col 2, 8 chars)
-            ui_set_color(action_color);
-            ui_print(2, row, action_str);
+            // Column 1: On/off checkbox (col 2, 3 chars), none for SKIP rows
+            if (orig[scroll_offset + i] != SYNC_ACTION_SKIP) {
+                ui_set_color(COLOR_WHITE);
+                ui_print(2, row, is_on ? "[x]" : "[ ]");
+            }
 
-            // Column 2: Game ID (col 12, 14 chars)
+            // Switched-off rows are drawn gray
+            if (!is_on) action_color = COLOR_GRAY;
+
+            // Column 2: Action (col 6, 8 chars)
+            ui_set_color(action_color);
+            ui_print(6, row, action_str);
+
+            // Column 3: Game ID (col 16, 14 chars)
             char game_id_col[15];
             snprintf(game_id_col, sizeof(game_id_col), "%-14.14s", entry->game_id);
-            ui_set_color(COLOR_WHITE);
-            ui_print(12, row, game_id_col);
+            ui_set_color(is_on ? COLOR_WHITE : COLOR_GRAY);
+            ui_print(16, row, game_id_col);
 
-            // Column 3: Title (col 28, remaining space ~40 chars)
+            // Column 4: Title (col 32, 34 chars, col 66 stays free for the scroll indicator)
             if (entry->title[0] && strcmp(entry->title, entry->game_id) != 0) {
-                char title_col[41];
-                snprintf(title_col, sizeof(title_col), "%.40s", entry->title);
-                ui_set_color(COLOR_CYAN);
-                ui_print(28, row, title_col);
+                char title_col[35];
+                snprintf(title_col, sizeof(title_col), "%.34s", entry->title);
+                ui_set_color(is_on ? COLOR_CYAN : COLOR_GRAY);
+                ui_print(32, row, title_col);
             }
         }
 
@@ -245,7 +269,7 @@ int ui_show_sync_list(SaveList *list) {
         }
 
         ui_set_color(COLOR_GRAY);
-        ui_status("UP/DOWN: Select   X: Sync All   O: Cancel");
+        ui_status("[]: On/Off   /\\: All On/Off   X: Sync   O: Cancel");
 
         uint32_t btn = ui_wait_buttons();
 
@@ -253,11 +277,35 @@ int ui_show_sync_list(SaveList *list) {
             if (selected > 0) selected--;
         } else if (btn & BTN_DOWN) {
             if (selected < display_count - 1) selected++;
+        } else if (btn & BTN_SQUARE) {
+            // Switch the selected row on/off
+            SaveEntry *entry = &list->entries[indices[selected]];
+            if (orig[selected] != SYNC_ACTION_SKIP) {
+                entry->action = (entry->action == SYNC_ACTION_NONE) ? orig[selected] : SYNC_ACTION_NONE;
+            }
+        } else if (btn & BTN_TRIANGLE) {
+            // All on, or all off if all are already on
+            int all_on = 1;
+            for (int i = 0; i < display_count; i++) {
+                if (list->entries[indices[i]].action == SYNC_ACTION_NONE) all_on = 0;
+            }
+            for (int i = 0; i < display_count; i++) {
+                if (orig[i] == SYNC_ACTION_SKIP) continue;
+                list->entries[indices[i]].action = all_on ? SYNC_ACTION_NONE : orig[i];
+            }
         } else if (btn & BTN_CROSS) {
+            // Nothing switched on: nothing to sync, stay in the list
+            if (sync_count == 0) continue;
             free(indices);
-            return display_count;
+            free(orig);
+            return sync_count;
         } else if (btn & BTN_CIRCLE) {
+            // Restore the actions so the list is unchanged after cancel
+            for (int i = 0; i < display_count; i++) {
+                list->entries[indices[i]].action = orig[i];
+            }
             free(indices);
+            free(orig);
             return 0;
         }
     }

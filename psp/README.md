@@ -39,12 +39,15 @@ This produces `EBOOT.PBP`.
 2. Run SaveData Sync from XMB
 3. Select "Sync Saves"
 4. Review list of changed saves
-5. Press X to sync
+5. Optionally switch single rows off with SQUARE (or all with TRIANGLE)
+6. Press X to sync the rows that are switched on
 
 ## Controls
 
 - D-Pad: Navigate
 - X: Confirm/Select
+- SQUARE: Switch the selected row on/off (sync list)
+- TRIANGLE: Switch all rows on/off (sync list)
 - O: Cancel/Back
 - START: Cancel sync in progress
 

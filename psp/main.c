@@ -232,7 +232,7 @@ static int do_file_sync(void) {
     int errors = 0;
     int success = 0;
     int current = 0;
-    int total = pending;
+    int total = sync_count_pending(&combined_files);  // rows switched off in the list are not counted
 
     for (int i = 0; i < combined_files.count; i++) {
         SaveEntry *entry = &combined_files.entries[i];
