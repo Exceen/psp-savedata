@@ -583,17 +583,21 @@ int files_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 } else {
                     e->action = SYNC_ACTION_UPLOAD;
                 }
-            } else if (last_synced > 0 && r->modified > last_synced) {
-                // No hash from the last sync (state line of an older version): timestamps decide
-                e->action = SYNC_ACTION_DOWNLOAD;
-                e->modified = r->modified;
-            } else if (last_synced > 0) {
-                e->action = SYNC_ACTION_UPLOAD;
-            } else if (r->modified > l->modified) {
-                e->action = SYNC_ACTION_DOWNLOAD;
-                e->modified = r->modified;
             } else {
-                e->action = SYNC_ACTION_UPLOAD;
+                // No hash from the last sync (state line of an older version or none): timestamps
+                // suggest the direction, but they come from different clocks, so the user must confirm
+                e->conflict = 1;
+                if (last_synced > 0 && r->modified > last_synced) {
+                    e->action = SYNC_ACTION_DOWNLOAD;
+                    e->modified = r->modified;
+                } else if (last_synced > 0) {
+                    e->action = SYNC_ACTION_UPLOAD;
+                } else if (r->modified > l->modified) {
+                    e->action = SYNC_ACTION_DOWNLOAD;
+                    e->modified = r->modified;
+                } else {
+                    e->action = SYNC_ACTION_UPLOAD;
+                }
             }
         }
 

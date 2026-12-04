@@ -144,11 +144,10 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 // Only this PSP changed since the last sync
                 local_entry->action = SYNC_ACTION_UPLOAD;
             } else {
-                // Both changed since the last sync (or no sync history yet: then only
-                // the timestamps can decide, and there is no conflict warning).
-                // File times on the PSP are not reliable (a download gets the download time),
-                // so a conflict always needs the user's confirmation.
-                local_entry->conflict = (synced != NULL);
+                // Both changed since the last sync, or no sync history yet (first sync).
+                // The timestamps only suggest a direction: they come from different clocks
+                // and a download gets the download time, so the user must confirm.
+                local_entry->conflict = 1;
                 // Compare timestamps (newest wins)
                 if (local_entry->modified > remote_entry->modified) {
                     local_entry->action = SYNC_ACTION_UPLOAD;

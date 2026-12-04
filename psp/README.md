@@ -46,8 +46,9 @@ This produces `EBOOT.PBP`.
 
 The direction is chosen by what changed since the last sync (remembered in
 `savedata-sync-saves.state` / `savedata-sync-files.state` next to the EBOOT). A row marked `!`
-changed on the PSP AND on the server: syncing it overwrites one side, so X asks for confirmation.
-Without sync history (first sync) the newer timestamp wins.
+changed on the PSP AND on the server, or differs on its first sync (no history yet): syncing it
+overwrites one side, so X asks for confirmation. The direction shown is only a suggestion by
+timestamp; check it and flip it with LEFT/RIGHT if needed.
 
 ### Sync Files
 

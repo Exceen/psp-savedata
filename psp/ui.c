@@ -141,11 +141,13 @@ static int ui_confirm_conflicts(int conflicts) {
     ui_set_color(COLOR_RED);
     ui_print(0, 0, "WARNING");
     ui_set_color(COLOR_WHITE);
-    ui_printf(0, 2, "%d row(s) marked ! changed on this PSP AND on the", conflicts);
-    ui_print(0, 3, "server since the last sync.");
-    ui_print(0, 5, "UPLOAD overwrites the server's changes,");
-    ui_print(0, 6, "DOWNLOAD overwrites this PSP's changes.");
-    ui_print(0, 8, "Switch a row off ([]) to keep both sides as they are.");
+    ui_printf(0, 2, "%d row(s) marked ! differ, and it is not known which side", conflicts);
+    ui_print(0, 3, "is newer: changed on this PSP AND on the server since the");
+    ui_print(0, 4, "last sync, or not synced by this PSP before.");
+    ui_print(0, 6, "UPLOAD overwrites the server's version,");
+    ui_print(0, 7, "DOWNLOAD overwrites this PSP's version.");
+    ui_print(0, 9, "Check the direction (LEFT/RIGHT flips it) or switch the");
+    ui_print(0, 10, "row off ([]) to keep both sides as they are.");
     ui_status("X: Sync anyway   O: Back to list");
 
     while (1) {
@@ -269,7 +271,7 @@ int ui_show_sync_list(SaveList *list) {
                 ui_print(14, row, "*");
             }
 
-            // '!' marks a row changed on this PSP AND on the server since the last sync
+            // '!' marks a row where it is unknown which side is newer (both changed / first sync)
             if (entry->conflict) {
                 ui_set_color(COLOR_RED);
                 ui_print(15, row, "!");

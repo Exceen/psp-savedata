@@ -26,7 +26,7 @@ typedef struct {
     int exists_remote;
     SyncAction action;
     char remote_hash[HASH_LEN];  // server's hash (stored as the last-sync state after a download)
-    int conflict;                // 1 = changed on this PSP AND on the server since the last sync
+    int conflict;                // 1 = unknown which side is newer (both changed since the last sync / no history)
 } SaveEntry;
 
 typedef struct {

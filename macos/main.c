@@ -233,9 +233,10 @@ int main(int argc, char *argv[]) {
         if ((e->action == SYNC_ACTION_DOWNLOAD || e->action == SYNC_ACTION_UPLOAD) && e->conflict) conflicts++;
     }
     if (conflicts > 0) {
-        printf("\n%sWarning:%s %d item(s) marked with ! changed here AND on the server since the last sync.\n"
-               "DOWNLOAD! overwrites the local changes (no copy is kept), UPLOAD! overwrites the\n"
-               "server's changes (the server keeps a backup).\n",
+        printf("\n%sWarning:%s %d item(s) marked with ! differ and it is not known which side is newer:\n"
+               "changed here AND on the server since the last sync, or not synced from here before.\n"
+               "The direction is only suggested by timestamps. DOWNLOAD! overwrites the local version\n"
+               "(no copy is kept), UPLOAD! overwrites the server's version (the server keeps a backup).\n",
                COLOR_RED, COLOR_RESET, conflicts);
     }
 
@@ -248,7 +249,7 @@ int main(int argc, char *argv[]) {
     if (conflicts > 0) {
         int overwrite = 0;
         if (auto_yes) {
-            printf("%s-y does not sync items changed on both sides: skipping them, run without -y to decide.%s\n",
+            printf("%s-y does not sync items marked with !: skipping them, run without -y to decide.%s\n",
                    COLOR_YELLOW, COLOR_RESET);
         } else {
             printf("Sync the items marked with ! anyway? [y/N] ");
@@ -263,7 +264,7 @@ int main(int argc, char *argv[]) {
                     e->action = SYNC_ACTION_NONE;
                 }
             }
-            printf("Skipped %d item(s) changed on both sides.\n", conflicts);
+            printf("Skipped %d item(s) marked with !.\n", conflicts);
             if (sync_count_pending(&combined_saves) == 0) {
                 printf("Nothing left to sync.\n");
                 net_shutdown();
