@@ -603,11 +603,12 @@ int net_delete_save(const char *game_id) {
     return NET_OK;
 }
 
-int net_fetch_files(SaveList *list) {
+// GET <endpoint> (/files or /folders) into list
+static int fetch_file_list(const char *endpoint, SaveList *list) {
     uint8_t *response = NULL;
     uint32_t response_len = 0;
 
-    int status = http_request("GET", "/files", NULL, 0, &response, &response_len);
+    int status = http_request("GET", endpoint, NULL, 0, &response, &response_len);
     if (status < 0) return status;
     if (status != 200) {
         if (response) free(response);
@@ -653,9 +654,18 @@ int net_fetch_files(SaveList *list) {
     return NET_OK;
 }
 
-int net_download_file(const char *name, uint8_t **buffer, uint32_t *size) {
+int net_fetch_files(SaveList *list) {
+    return fetch_file_list("/files", list);
+}
+
+int net_fetch_folders(SaveList *list) {
+    return fetch_file_list("/folders", list);
+}
+
+// GET <endpoint>/<name> (/files or /folders)
+static int download_from(const char *endpoint, const char *name, uint8_t **buffer, uint32_t *size) {
     char path[128];
-    snprintf(path, sizeof(path), "/files/%s", name);
+    snprintf(path, sizeof(path), "%s/%s", endpoint, name);
 
     int status = http_request("GET", path, NULL, 0, buffer, size);
     if (status < 0) return status;
@@ -670,13 +680,30 @@ int net_download_file(const char *name, uint8_t **buffer, uint32_t *size) {
     return NET_OK;
 }
 
-int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified) {
+// PUT <endpoint>/<name> (/files or /folders)
+static int upload_to(const char *endpoint, const char *name, const uint8_t *data, uint32_t size, uint64_t modified) {
     char path[128];
-    snprintf(path, sizeof(path), "/files/%s?modified=%llu", name, modified);
+    snprintf(path, sizeof(path), "%s/%s?modified=%llu", endpoint, name, modified);
 
     int status = http_request("PUT", path, data, size, NULL, NULL);
     if (status < 0) return status;
     if (status != 200 && status != 201) return status;
 
     return NET_OK;
+}
+
+int net_download_file(const char *name, uint8_t **buffer, uint32_t *size) {
+    return download_from("/files", name, buffer, size);
+}
+
+int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified) {
+    return upload_to("/files", name, data, size, modified);
+}
+
+int net_download_folder(const char *name, uint8_t **buffer, uint32_t *size) {
+    return download_from("/folders", name, buffer, size);
+}
+
+int net_upload_folder(const char *name, const uint8_t *zip, uint32_t size, uint64_t modified) {
+    return upload_to("/folders", name, zip, size, modified);
 }

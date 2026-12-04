@@ -38,6 +38,9 @@ uint64_t saves_get_sync_mtime(const char *game_id);
 // SHA256 (hex) of a single file's raw content
 int saves_hash_file(const char *path, char *hash_out);
 
+// SHA256 (hex) over each path + its content (root/path), in the given order (folder sync)
+int saves_hash_paths(const char *root, char **paths, int count, char *hash_out);
+
 // Convert Unix timestamp to the PSP-style timestamp used by the server
 uint64_t unix_to_psp_timestamp(time_t unix_time);
 

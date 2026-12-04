@@ -28,6 +28,7 @@ static SaveList combined_saves;
 static SaveList local_files;
 static SaveList remote_files;
 static SaveList combined_files;
+static SaveList remote_folders;
 
 int exit_callback(int arg1, int arg2, void *common) {
     (void)arg1; (void)arg2; (void)common;
@@ -172,7 +173,7 @@ static int do_file_sync(void) {
 
     ret = files_load_config();
     if (ret < 0) {
-        ui_error("No file sync config found!\n\nCreate savedata-sync-files.conf with:\n  key=ms0:/path/to/file");
+        ui_error("No file sync config found!\n\nCreate savedata-sync-files.conf with:\n  key=ms0:/path/to/file\n  key=ms0:/path/to/folder/");
         return ret;
     }
 
@@ -197,6 +198,21 @@ static int do_file_sync(void) {
         ui_error("Failed to fetch files from server");
         net_shutdown();
         return ret;
+    }
+
+    // Folders (entries ending in '/') come from /folders; only asked for if configured,
+    // so a server without /folders still works for single files
+    if (files_has_folders()) {
+        memset(&remote_folders, 0, sizeof(remote_folders));
+        ret = net_fetch_folders(&remote_folders);
+        if (ret < 0) {
+            ui_error("Failed to fetch folders from server");
+            net_shutdown();
+            return ret;
+        }
+        for (int i = 0; i < remote_folders.count && remote_files.count < MAX_SAVES; i++) {
+            remote_files.entries[remote_files.count++] = remote_folders.entries[i];
+        }
     }
 
     ui_status("Comparing files...");
@@ -242,11 +258,13 @@ static int do_file_sync(void) {
 
         current++;
 
+        int is_folder = files_is_folder(entry->game_id);
+
         if (entry->action == SYNC_ACTION_UPLOAD) {
             uint8_t *buffer = NULL;
             uint32_t size = 0;
 
-            progress_callback(current, total, entry->game_id, entry->title, "Reading");
+            progress_callback(current, total, entry->game_id, entry->title, is_folder ? "Packing" : "Reading");
             ret = files_read(entry->game_id, &buffer, &size);
             if (ret < 0) {
                 errors++;
@@ -254,7 +272,11 @@ static int do_file_sync(void) {
             }
 
             progress_callback(current, total, entry->game_id, entry->title, "Uploading");
-            ret = net_upload_file(entry->game_id, buffer, size, entry->modified);
+            if (is_folder) {
+                ret = net_upload_folder(entry->game_id, buffer, size, entry->modified);
+            } else {
+                ret = net_upload_file(entry->game_id, buffer, size, entry->modified);
+            }
             free(buffer);
 
             if (ret == 0) {
@@ -268,13 +290,17 @@ static int do_file_sync(void) {
             uint32_t size = 0;
 
             progress_callback(current, total, entry->game_id, entry->title, "Downloading");
-            ret = net_download_file(entry->game_id, &buffer, &size);
+            if (is_folder) {
+                ret = net_download_folder(entry->game_id, &buffer, &size);
+            } else {
+                ret = net_download_file(entry->game_id, &buffer, &size);
+            }
             if (ret < 0) {
                 errors++;
                 continue;
             }
 
-            progress_callback(current, total, entry->game_id, entry->title, "Writing");
+            progress_callback(current, total, entry->game_id, entry->title, is_folder ? "Unpacking" : "Writing");
             ret = files_write(entry->game_id, buffer, size);
             free(buffer);
 

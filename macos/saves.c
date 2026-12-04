@@ -516,6 +516,33 @@ int saves_hash_file(const char *path, char *hash_out) {
     return 0;
 }
 
+int saves_hash_paths(const char *root, char **paths, int count, char *hash_out) {
+    SHA256_CTX ctx;
+    uint8_t hash[32];
+    uint8_t buf[8192];
+    char full[MAX_PATH_LEN * 2];
+    size_t n;
+
+    sha256_init(&ctx);
+    for (int i = 0; i < count; i++) {
+        sha256_update(&ctx, (const uint8_t*)paths[i], strlen(paths[i]));
+        snprintf(full, sizeof(full), "%s/%s", root, paths[i]);
+        FILE *fp = fopen(full, "rb");
+        if (!fp) return -1;
+        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+            sha256_update(&ctx, buf, n);
+        }
+        fclose(fp);
+    }
+    sha256_final(&ctx, hash);
+
+    for (int i = 0; i < 32; i++) {
+        sprintf(&hash_out[i * 2], "%02x", hash[i]);
+    }
+    hash_out[64] = '\0';
+    return 0;
+}
+
 // Convert Unix timestamp to PSP-style timestamp (for compatibility)
 // PSP uses: (year-1970)*365*86400 + month*30*86400 + day*86400 + hour*3600 + min*60 + sec
 uint64_t unix_to_psp_timestamp(time_t unix_time) {

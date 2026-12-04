@@ -42,4 +42,15 @@ int net_download_file(const char *name, uint8_t **buffer, uint32_t *size);
 // PUT /files/<name> - upload raw file from buffer
 int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64_t modified);
 
+// Folder sync operations (one ZIP per folder from savedata-sync-files.conf)
+
+// GET /folders - fetch list of folders from server
+int net_fetch_folders(SaveList *list);
+
+// GET /folders/<name> - download folder ZIP to buffer (caller must free)
+int net_download_folder(const char *name, uint8_t **buffer, uint32_t *size);
+
+// PUT /folders/<name> - upload folder ZIP
+int net_upload_folder(const char *name, const uint8_t *zip, uint32_t size, uint64_t modified);
+
 #endif

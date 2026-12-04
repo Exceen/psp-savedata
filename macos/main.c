@@ -23,6 +23,7 @@ static SaveList remote_saves;
 static SaveList combined_saves;
 static SaveList local_files;
 static SaveList remote_files;
+static SaveList remote_folders;
 
 static void clear_line(void) {
     printf("\r\033[K");
@@ -64,8 +65,9 @@ static void print_usage(const char *progname) {
     printf("  port=<server port>\n");
     printf("  api_key=<your API key>\n");
     printf("  savedata_path=<path to PPSSPP SAVEDATA>\n");
-    printf("\nOptional savedata-sync-files.conf syncs single files (same keys as on the PSP):\n");
+    printf("\nOptional savedata-sync-files.conf syncs single files and folders (same keys as on the PSP):\n");
     printf("  <key>=<path to file>\n");
+    printf("  <key>=<path to folder>/   (synced as one ZIP)\n");
 }
 
 int main(int argc, char *argv[]) {
@@ -133,6 +135,14 @@ int main(int argc, char *argv[]) {
         files_scan_local(&local_files);
         memset(&remote_files, 0, sizeof(remote_files));
         ret = net_fetch_files(&remote_files);
+        // Folders (entries ending in '/') come from /folders; only asked for if configured,
+        // so a server without /folders still works for single files
+        if (ret == 0 && files_has_folders()) {
+            ret = net_fetch_folders(&remote_folders);
+            for (int i = 0; ret == 0 && i < remote_folders.count && remote_files.count < MAX_SAVES; i++) {
+                remote_files.entries[remote_files.count++] = remote_folders.entries[i];
+            }
+        }
         if (ret != 0) {
             fprintf(stderr, "%sWarning:%s Could not fetch remote files (code: %d), skipping file sync\n",
                     COLOR_YELLOW, COLOR_RESET, ret);

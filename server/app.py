@@ -607,6 +607,203 @@ def delete_file(name: str):
     return "", 204
 
 
+## Folder endpoints — a folder from savedata-sync-files.conf, stored as one ZIP
+
+def get_folders_dir() -> Path:
+    """Get and ensure folders directory exists."""
+    path = get_saves_dir() / "folders"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def is_valid_folder_name(name: str) -> bool:
+    """Same rule as for /files names (prevents path traversal)."""
+    return name.replace("-", "").replace("_", "").replace(".", "").isalnum()
+
+
+def zip_entry_raw_name(info: zipfile.ZipInfo) -> bytes:
+    """The entry name as the client wrote it (zipfile decodes names without the UTF-8 flag as cp437)."""
+    if info.flag_bits & 0x800:
+        return info.filename.encode("utf-8")
+    return info.filename.encode("cp437")
+
+
+def calculate_folder_hash(zip_path: Path) -> str:
+    """SHA256 over every file's relative path + content, sorted by path.
+
+    Must match folder_hash() in psp/files.c and macos/files.c: directories and
+    anything with a path part starting with '.' are left out.
+    """
+    if not zip_path.exists():
+        return ""
+    try:
+        sha256 = hashlib.sha256()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            entries = []
+            for info in zf.infolist():
+                raw = zip_entry_raw_name(info)
+                if raw.endswith(b"/"):
+                    continue
+                if any(part.startswith(b".") for part in raw.split(b"/")):
+                    continue
+                entries.append((raw, info))
+            for raw, info in sorted(entries, key=lambda e: e[0]):
+                sha256.update(raw)
+                sha256.update(zf.read(info))
+        return sha256.hexdigest()
+    except (zipfile.BadZipFile, IOError):
+        return ""
+
+
+def create_folder_backup(name: str) -> bool:
+    """Create a backup of the current folder ZIP before overwriting."""
+    folders_dir = get_folders_dir()
+    zip_path = folders_dir / f"{name}.zip"
+    if not zip_path.exists():
+        return False
+
+    backups_dir = folders_dir / "backups" / name
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    shutil.copy2(zip_path, backups_dir / f"{timestamp}.zip")
+
+    meta_path = folders_dir / f"{name}.json"
+    if meta_path.exists():
+        shutil.copy2(meta_path, backups_dir / f"{timestamp}.json")
+
+    # Prune old backups
+    for old_backup in sorted(backups_dir.glob("*.zip"), reverse=True)[config.MAX_BACKUPS_PER_GAME:]:
+        old_backup.unlink()
+        old_meta = old_backup.with_suffix(".json")
+        if old_meta.exists():
+            old_meta.unlink()
+
+    return True
+
+
+def get_folder_metadata(name: str) -> dict | None:
+    """Get metadata for a folder."""
+    folders_dir = get_folders_dir()
+    zip_path = folders_dir / f"{name}.zip"
+    meta_path = folders_dir / f"{name}.json"
+
+    if not zip_path.exists():
+        return None
+
+    metadata = {
+        "game_id": name,
+        "title": name,
+        "hash": calculate_folder_hash(zip_path),
+        "size": zip_path.stat().st_size,
+        "modified": int(zip_path.stat().st_mtime),
+    }
+
+    if meta_path.exists():
+        try:
+            with open(meta_path) as f:
+                extra = json.load(f)
+                if "modified_psp" in extra:
+                    metadata["modified"] = extra["modified_psp"]
+        except (json.JSONDecodeError, IOError):
+            pass
+
+    return metadata
+
+
+@app.route("/folders", methods=["GET"])
+@require_api_key
+def list_folders():
+    """List all synced folders with metadata."""
+    folders = []
+    for zip_path in get_folders_dir().glob("*.zip"):
+        metadata = get_folder_metadata(zip_path.stem)
+        if metadata:
+            folders.append(metadata)
+
+    folders.sort(key=lambda x: x["game_id"])
+
+    return jsonify({"saves": folders})
+
+
+@app.route("/folders/<name>", methods=["GET"])
+@require_api_key
+def download_folder(name: str):
+    """Download a folder as ZIP."""
+    if not is_valid_folder_name(name):
+        return jsonify({"error": "Invalid folder name"}), 400
+
+    zip_path = get_folders_dir() / f"{name}.zip"
+    if not zip_path.exists():
+        return jsonify({"error": "Folder not found"}), 404
+
+    return send_file(
+        zip_path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=f"{name}.zip"
+    )
+
+
+@app.route("/folders/<name>", methods=["PUT"])
+@require_api_key
+def upload_folder(name: str):
+    """Upload a folder (ZIP data in body)."""
+    if not is_valid_folder_name(name):
+        return jsonify({"error": "Invalid folder name"}), 400
+
+    content_length = request.content_length or 0
+    if content_length > config.MAX_SAVE_SIZE:
+        return jsonify({"error": "Folder too large"}), 413
+
+    data = request.get_data()
+    if not data:
+        return jsonify({"error": "No data received"}), 400
+
+    try:
+        with zipfile.ZipFile(BytesIO(data), "r") as zf:
+            if zf.testzip() is not None:
+                return jsonify({"error": "Invalid ZIP data"}), 400
+    except zipfile.BadZipFile:
+        return jsonify({"error": "Invalid ZIP data"}), 400
+
+    folders_dir = get_folders_dir()
+    zip_path = folders_dir / f"{name}.zip"
+    meta_path = folders_dir / f"{name}.json"
+
+    create_folder_backup(name)
+
+    with open(zip_path, "wb") as f:
+        f.write(data)
+
+    modified = request.args.get("modified", type=int)
+    if modified:
+        with open(meta_path, "w") as f:
+            json.dump({"modified_psp": modified}, f)
+
+    return jsonify({"status": "ok", "hash": calculate_folder_hash(zip_path)}), 201
+
+
+@app.route("/folders/<name>", methods=["DELETE"])
+@require_api_key
+def delete_folder(name: str):
+    """Delete a folder."""
+    if not is_valid_folder_name(name):
+        return jsonify({"error": "Invalid folder name"}), 400
+
+    folders_dir = get_folders_dir()
+    zip_path = folders_dir / f"{name}.zip"
+    meta_path = folders_dir / f"{name}.json"
+
+    if not zip_path.exists():
+        return jsonify({"error": "Folder not found"}), 404
+
+    zip_path.unlink()
+    if meta_path.exists():
+        meta_path.unlink()
+
+    return "", 204
+
+
 @app.route("/health", methods=["GET"])
 def health():
     """Health check endpoint (no auth required)."""

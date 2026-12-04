@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <zlib.h>
 
 #include "config.h"
 #include "files.h"
@@ -12,6 +13,7 @@
 typedef struct {
     char key[MAX_FILE_KEY_LEN];
     char path[MAX_FILE_PATH_LEN];
+    int is_folder;  // path ended in '/' or is a directory: synced as one ZIP (/folders)
 } FileEntry;
 
 static FileEntry file_entries[MAX_FILE_ENTRIES];
@@ -141,13 +143,30 @@ static void trim(char *str) {
     }
 }
 
-static const char* find_path_for_key(const char *key) {
+static FileEntry* find_entry_for_key(const char *key) {
     for (int i = 0; i < file_entries_count; i++) {
         if (strcmp(file_entries[i].key, key) == 0) {
-            return file_entries[i].path;
+            return &file_entries[i];
         }
     }
     return NULL;
+}
+
+static const char* find_path_for_key(const char *key) {
+    FileEntry *fe = find_entry_for_key(key);
+    return fe ? fe->path : NULL;
+}
+
+int files_is_folder(const char *key) {
+    FileEntry *fe = find_entry_for_key(key);
+    return fe ? fe->is_folder : 0;
+}
+
+int files_has_folders(void) {
+    for (int i = 0; i < file_entries_count; i++) {
+        if (file_entries[i].is_folder) return 1;
+    }
+    return 0;
 }
 
 int files_load_config(void) {
@@ -198,6 +217,18 @@ int files_load_config(void) {
         strncpy(entry->path, path, MAX_FILE_PATH_LEN - 1);
         entry->path[MAX_FILE_PATH_LEN - 1] = '\0';
 
+        // A trailing '/' marks a folder (needed when it doesn't exist yet), an existing directory is one too
+        int len = strlen(entry->path);
+        entry->is_folder = 0;
+        if (len > 1 && entry->path[len - 1] == '/') {
+            entry->path[len - 1] = '\0';
+            entry->is_folder = 1;
+        } else {
+            SceIoStat st;
+            memset(&st, 0, sizeof(st));
+            if (sceIoGetstat(entry->path, &st) >= 0 && FIO_S_ISDIR(st.st_mode)) entry->is_folder = 1;
+        }
+
         file_entries_count++;
     }
 
@@ -216,6 +247,365 @@ static uint64_t psp_datetime_to_timestamp(ScePspDateTime *dt) {
     ts += dt->minute * 60;
     ts += dt->second;
     return ts;
+}
+
+// ----------------------------------------------------------------------------
+// Folders: synced as one ZIP (stored, no compression) with relative paths.
+// Hash = SHA256 over every file's relative path + content, sorted by path;
+// must match calculate_folder_hash() in server/app.py and macos/files.c.
+// Files and folders whose name starts with '.' are left out.
+// ----------------------------------------------------------------------------
+
+#define FOLDER_MAX_DEPTH 8
+
+typedef struct {
+    char **paths;     // relative paths, '/' separated
+    uint32_t *sizes;
+    int count;
+    int cap;
+    uint64_t newest;  // newest mtime of all files
+    uint32_t total;   // total size of all files
+} FolderList;
+
+static void folder_list_free(FolderList *fl) {
+    for (int i = 0; i < fl->count; i++) free(fl->paths[i]);
+    free(fl->paths);
+    free(fl->sizes);
+    memset(fl, 0, sizeof(*fl));
+}
+
+static int folder_list_add(FolderList *fl, const char *rel, uint32_t size) {
+    if (fl->count == fl->cap) {
+        int cap = fl->cap ? fl->cap * 2 : 32;
+        char **paths = realloc(fl->paths, cap * sizeof(char*));
+        if (!paths) return -1;
+        fl->paths = paths;
+        uint32_t *sizes = realloc(fl->sizes, cap * sizeof(uint32_t));
+        if (!sizes) return -1;
+        fl->sizes = sizes;
+        fl->cap = cap;
+    }
+    fl->paths[fl->count] = strdup(rel);
+    if (!fl->paths[fl->count]) return -1;
+    fl->sizes[fl->count] = size;
+    fl->count++;
+    return 0;
+}
+
+static uint64_t psp_datetime_to_timestamp(ScePspDateTime *dt);
+
+// Collect all files below root/rel (rel = "" for the folder itself)
+static int folder_collect(const char *root, const char *rel, FolderList *fl, int depth) {
+    char dirpath[MAX_FILE_PATH_LEN * 2];
+    char child[MAX_FILE_PATH_LEN];
+    SceIoDirent dir;
+
+    if (depth > FOLDER_MAX_DEPTH) return 0;
+
+    if (rel[0]) snprintf(dirpath, sizeof(dirpath), "%s/%s", root, rel);
+    else snprintf(dirpath, sizeof(dirpath), "%s", root);
+
+    SceUID dfd = sceIoDopen(dirpath);
+    if (dfd < 0) return -1;
+
+    int ret = 0;
+    memset(&dir, 0, sizeof(dir));
+    while (ret == 0 && sceIoDread(dfd, &dir) > 0) {
+        if (dir.d_name[0] != '.') {
+            int n = rel[0] ? snprintf(child, sizeof(child), "%s/%s", rel, dir.d_name)
+                           : snprintf(child, sizeof(child), "%s", dir.d_name);
+
+            if (n < 0 || n >= (int)sizeof(child)) {
+                ret = -1;  // path too long: fail instead of syncing a cut-off name
+            } else if (FIO_S_ISDIR(dir.d_stat.st_mode)) {
+                if (folder_collect(root, child, fl, depth + 1) < 0) ret = -1;
+            } else {
+                uint64_t ts = psp_datetime_to_timestamp(&dir.d_stat.sce_st_mtime);
+                if (ts > fl->newest) fl->newest = ts;
+                fl->total += (uint32_t)dir.d_stat.st_size;
+                if (folder_list_add(fl, child, (uint32_t)dir.d_stat.st_size) < 0) ret = -1;
+            }
+        }
+        memset(&dir, 0, sizeof(dir));
+    }
+    sceIoDclose(dfd);
+    return ret;
+}
+
+static int cmp_paths(const void *a, const void *b) {
+    return strcmp(*(const char **)a, *(const char **)b);
+}
+
+// Scan a folder: sorted file list (sizes stay with their paths)
+static int folder_scan(const char *root, FolderList *fl) {
+    memset(fl, 0, sizeof(*fl));
+    if (folder_collect(root, "", fl, 0) < 0) {
+        folder_list_free(fl);
+        return -1;
+    }
+    // Sort paths, then look the sizes up again (stat) to keep the code simple
+    qsort(fl->paths, fl->count, sizeof(char*), cmp_paths);
+    char full[MAX_FILE_PATH_LEN * 2];
+    for (int i = 0; i < fl->count; i++) {
+        SceIoStat st;
+        memset(&st, 0, sizeof(st));
+        snprintf(full, sizeof(full), "%s/%s", root, fl->paths[i]);
+        fl->sizes[i] = (sceIoGetstat(full, &st) >= 0) ? (uint32_t)st.st_size : 0;
+    }
+    return 0;
+}
+
+static int folder_hash(const char *root, const FolderList *fl, char *hash_out) {
+    SHA256_CTX ctx;
+    uint8_t hash[32];
+    uint8_t buf[4096];
+    char full[MAX_FILE_PATH_LEN * 2];
+
+    sha256_init(&ctx);
+    for (int i = 0; i < fl->count; i++) {
+        sha256_update(&ctx, (const uint8_t*)fl->paths[i], strlen(fl->paths[i]));
+        snprintf(full, sizeof(full), "%s/%s", root, fl->paths[i]);
+        SceUID fd = sceIoOpen(full, PSP_O_RDONLY, 0);
+        if (fd < 0) return -1;
+        int bytes;
+        while ((bytes = sceIoRead(fd, buf, sizeof(buf))) > 0) {
+            sha256_update(&ctx, buf, bytes);
+        }
+        sceIoClose(fd);
+    }
+    sha256_final(&ctx, hash);
+
+    for (int j = 0; j < 32; j++) {
+        sprintf(&hash_out[j * 2], "%02x", hash[j]);
+    }
+    hash_out[64] = '\0';
+    return 0;
+}
+
+#define ZIP_LOCAL_HEADER_SIG 0x04034b50
+#define ZIP_CENTRAL_HEADER_SIG 0x02014b50
+#define ZIP_END_CENTRAL_SIG 0x06054b50
+
+typedef struct __attribute__((packed)) {
+    uint32_t signature;
+    uint16_t version_needed;
+    uint16_t flags;
+    uint16_t compression;
+    uint16_t mod_time;
+    uint16_t mod_date;
+    uint32_t crc32;
+    uint32_t compressed_size;
+    uint32_t uncompressed_size;
+    uint16_t filename_len;
+    uint16_t extra_len;
+} ZipLocalHeader;
+
+typedef struct __attribute__((packed)) {
+    uint32_t signature;
+    uint16_t version_made;
+    uint16_t version_needed;
+    uint16_t flags;
+    uint16_t compression;
+    uint16_t mod_time;
+    uint16_t mod_date;
+    uint32_t crc32;
+    uint32_t compressed_size;
+    uint32_t uncompressed_size;
+    uint16_t filename_len;
+    uint16_t extra_len;
+    uint16_t comment_len;
+    uint16_t disk_start;
+    uint16_t internal_attr;
+    uint32_t external_attr;
+    uint32_t local_header_offset;
+} ZipCentralHeader;
+
+typedef struct __attribute__((packed)) {
+    uint32_t signature;
+    uint16_t disk_num;
+    uint16_t disk_start;
+    uint16_t entries_on_disk;
+    uint16_t total_entries;
+    uint32_t central_size;
+    uint32_t central_offset;
+    uint16_t comment_len;
+} ZipEndCentral;
+
+static int folder_pack(const char *root, uint8_t **buffer, uint32_t *size) {
+    FolderList fl;
+    if (folder_scan(root, &fl) < 0 || fl.count == 0) {
+        folder_list_free(&fl);
+        return -1;
+    }
+
+    uint32_t total_size = sizeof(ZipEndCentral);
+    for (int i = 0; i < fl.count; i++) {
+        uint32_t name_len = strlen(fl.paths[i]);
+        total_size += sizeof(ZipLocalHeader) + name_len + fl.sizes[i];
+        total_size += sizeof(ZipCentralHeader) + name_len;
+    }
+
+    uint8_t *out = malloc(total_size);
+    uint32_t *offsets = malloc(fl.count * sizeof(uint32_t));
+    uint32_t *crcs = malloc(fl.count * sizeof(uint32_t));
+    if (!out || !offsets || !crcs) {
+        free(out);
+        free(offsets);
+        free(crcs);
+        folder_list_free(&fl);
+        return -1;
+    }
+
+    uint8_t *ptr = out;
+    char full[MAX_FILE_PATH_LEN * 2];
+    int ok = 1;
+
+    for (int i = 0; i < fl.count && ok; i++) {
+        uint16_t name_len = strlen(fl.paths[i]);
+        uint8_t *data = ptr + sizeof(ZipLocalHeader) + name_len;
+
+        // Read the file straight into the buffer behind its header
+        snprintf(full, sizeof(full), "%s/%s", root, fl.paths[i]);
+        SceUID fd = sceIoOpen(full, PSP_O_RDONLY, 0);
+        if (fd < 0) { ok = 0; break; }
+        int bytes = fl.sizes[i] ? sceIoRead(fd, data, fl.sizes[i]) : 0;
+        sceIoClose(fd);
+        if (bytes != (int)fl.sizes[i]) { ok = 0; break; }
+
+        offsets[i] = ptr - out;
+        crcs[i] = crc32(0, data, fl.sizes[i]);
+
+        ZipLocalHeader lh;
+        memset(&lh, 0, sizeof(lh));
+        lh.signature = ZIP_LOCAL_HEADER_SIG;
+        lh.version_needed = 10;
+        lh.crc32 = crcs[i];
+        lh.compressed_size = fl.sizes[i];
+        lh.uncompressed_size = fl.sizes[i];
+        lh.filename_len = name_len;
+        memcpy(ptr, &lh, sizeof(lh));
+        memcpy(ptr + sizeof(lh), fl.paths[i], name_len);
+        ptr = data + fl.sizes[i];
+    }
+
+    if (ok) {
+        uint32_t central_start = ptr - out;
+        for (int i = 0; i < fl.count; i++) {
+            uint16_t name_len = strlen(fl.paths[i]);
+            ZipCentralHeader ch;
+            memset(&ch, 0, sizeof(ch));
+            ch.signature = ZIP_CENTRAL_HEADER_SIG;
+            ch.version_made = 10;
+            ch.version_needed = 10;
+            ch.crc32 = crcs[i];
+            ch.compressed_size = fl.sizes[i];
+            ch.uncompressed_size = fl.sizes[i];
+            ch.filename_len = name_len;
+            ch.local_header_offset = offsets[i];
+            memcpy(ptr, &ch, sizeof(ch));
+            memcpy(ptr + sizeof(ch), fl.paths[i], name_len);
+            ptr += sizeof(ch) + name_len;
+        }
+
+        ZipEndCentral ec;
+        memset(&ec, 0, sizeof(ec));
+        ec.signature = ZIP_END_CENTRAL_SIG;
+        ec.entries_on_disk = fl.count;
+        ec.total_entries = fl.count;
+        ec.central_size = (ptr - out) - central_start;
+        ec.central_offset = central_start;
+        memcpy(ptr, &ec, sizeof(ec));
+        ptr += sizeof(ec);
+    }
+
+    free(offsets);
+    free(crcs);
+    folder_list_free(&fl);
+
+    if (!ok) {
+        free(out);
+        return -1;
+    }
+    *buffer = out;
+    *size = ptr - out;
+    return 0;
+}
+
+// Reject names that could write outside the folder
+static int is_safe_rel_path(const char *name) {
+    if (!name[0] || name[0] == '/' || strchr(name, '\\') || strchr(name, ':')) return 0;
+    const char *p = name;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        int len = slash ? (int)(slash - p) : (int)strlen(p);
+        if (len == 0) return 0;
+        if (len == 2 && p[0] == '.' && p[1] == '.') return 0;
+        if (len == 1 && p[0] == '.') return 0;
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return 1;
+}
+
+// Create every directory in path up to (not including) the last '/'
+static void mkdir_parents(const char *path) {
+    char tmp[MAX_FILE_PATH_LEN * 2];
+    strncpy(tmp, path, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    // Start after "ms0:/" so the device root itself is not created
+    char *p = strchr(tmp, ':');
+    p = p ? p + 2 : tmp + 1;
+    for (; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            sceIoMkdir(tmp, 0777);
+            *p = '/';
+        }
+    }
+}
+
+// Write the ZIP's files into the folder; local files that are not in the ZIP are kept
+static int folder_unpack(const char *root, const uint8_t *buffer, uint32_t size) {
+    char full[MAX_FILE_PATH_LEN * 2];
+    char name[MAX_FILE_PATH_LEN];
+    const uint8_t *ptr = buffer;
+    const uint8_t *end = buffer + size;
+    int written = 0;
+
+    snprintf(full, sizeof(full), "%s/", root);
+    mkdir_parents(full);
+
+    while (ptr + sizeof(ZipLocalHeader) <= end) {
+        ZipLocalHeader lh;
+        memcpy(&lh, ptr, sizeof(lh));
+        if (lh.signature != ZIP_LOCAL_HEADER_SIG) break;
+        ptr += sizeof(lh);
+
+        if (ptr + lh.filename_len + lh.extra_len + lh.compressed_size > end) return -1;
+        // Only stored entries with sizes in the header (what the clients write)
+        if (lh.compression != 0 || (lh.flags & 0x08) || lh.compressed_size != lh.uncompressed_size) return -1;
+        if (lh.filename_len == 0 || lh.filename_len >= sizeof(name)) return -1;
+
+        memcpy(name, ptr, lh.filename_len);
+        name[lh.filename_len] = '\0';
+        ptr += lh.filename_len + lh.extra_len;
+
+        if (name[lh.filename_len - 1] == '/') continue;  // directory entry
+        if (!is_safe_rel_path(name)) return -1;
+
+        snprintf(full, sizeof(full), "%s/%s", root, name);
+        mkdir_parents(full);
+        SceUID fd = sceIoOpen(full, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+        if (fd < 0) return -1;
+        int w = lh.uncompressed_size ? sceIoWrite(fd, ptr, lh.uncompressed_size) : 0;
+        sceIoClose(fd);
+        if (w != (int)lh.uncompressed_size) return -1;
+
+        ptr += lh.compressed_size;
+        written++;
+    }
+
+    return written > 0 ? 0 : -1;
 }
 
 int files_scan_local(SaveList *list, ScanProgressCallback cb) {
@@ -238,6 +628,26 @@ int files_scan_local(SaveList *list, ScanProgressCallback cb) {
 
         if (cb) {
             cb(i + 1, file_entries_count, fe->key, fe->key);
+        }
+
+        if (fe->is_folder) {
+            // Folder: hash/mtime/size over all files in it; empty or missing = not local
+            FolderList fl;
+            entry->exists_local = 0;
+            entry->hash[0] = '\0';
+            entry->modified = 0;
+            entry->size = 0;
+            if (folder_scan(fe->path, &fl) == 0 && fl.count > 0 &&
+                folder_hash(fe->path, &fl, entry->hash) == 0) {
+                entry->exists_local = 1;
+                entry->modified = fl.newest;
+                entry->size = fl.total;
+            } else {
+                entry->hash[0] = '\0';
+            }
+            folder_list_free(&fl);
+            list->count++;
+            continue;
         }
 
         // Stat the file
@@ -289,6 +699,7 @@ int files_scan_local(SaveList *list, ScanProgressCallback cb) {
 int files_read(const char *key, uint8_t **buffer, uint32_t *size) {
     const char *path = find_path_for_key(key);
     if (!path) return -1;
+    if (files_is_folder(key)) return folder_pack(path, buffer, size);
 
     SceIoStat stat;
     memset(&stat, 0, sizeof(stat));
@@ -323,6 +734,7 @@ int files_read(const char *key, uint8_t **buffer, uint32_t *size) {
 int files_write(const char *key, const uint8_t *buffer, uint32_t size) {
     const char *path = find_path_for_key(key);
     if (!path) return -1;
+    if (files_is_folder(key)) return folder_unpack(path, buffer, size);
 
     // Create parent directories if needed
     char dir[MAX_FILE_PATH_LEN];

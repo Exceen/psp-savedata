@@ -44,6 +44,19 @@ This produces `EBOOT.PBP`.
    after testing; a flipped row is marked with `*`)
 6. Press X to sync the rows that are switched on
 
+### Sync Files
+
+"Sync Files" syncs the entries of `savedata-sync-files.conf` (next to the EBOOT), one per line:
+
+```
+key=ms0:/path/to/file
+key=ms0:/path/to/folder/
+```
+
+An entry ending in `/` (or pointing to an existing folder) is a folder: it is synced as one ZIP
+with all files in it, including subfolders. Downloading a folder overwrites the files from the
+server and keeps local files that are not on the server. Names starting with `.` are left out.
+
 ## Controls
 
 - D-Pad: Navigate

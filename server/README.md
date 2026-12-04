@@ -58,6 +58,14 @@ All endpoints (except `/health`) require `X-API-Key` header.
 | GET | `/saves/<game_id>/backups` | List all backups for a save |
 | GET | `/saves/<game_id>/backups/<timestamp>` | Download a specific backup |
 | POST | `/saves/<game_id>/backups/<timestamp>/restore` | Restore a backup |
+| GET | `/files` | List all synced single files (`savedata-sync-files.conf` entries) |
+| GET | `/files/<name>` | Download a raw file |
+| PUT | `/files/<name>` | Upload a raw file (raw body) |
+| DELETE | `/files/<name>` | Delete a file |
+| GET | `/folders` | List all synced folders (`savedata-sync-files.conf` entries ending in `/`) |
+| GET | `/folders/<name>` | Download a folder as ZIP |
+| PUT | `/folders/<name>` | Upload a folder (ZIP body, relative paths inside) |
+| DELETE | `/folders/<name>` | Delete a folder |
 
 ### Examples
 

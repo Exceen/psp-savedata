@@ -353,3 +353,15 @@ int net_upload_file(const char *name, const uint8_t *data, uint32_t size, uint64
 int net_download_file(const char *name, uint8_t **data, uint32_t *size) {
     return download("files", name, data, size);
 }
+
+int net_fetch_folders(SaveList *list) {
+    return fetch_list("folders", list);
+}
+
+int net_upload_folder(const char *name, const uint8_t *zip, uint32_t size, uint64_t modified) {
+    return upload("folders", "application/zip", name, zip, size, modified);
+}
+
+int net_download_folder(const char *name, uint8_t **zip, uint32_t *size) {
+    return download("folders", name, zip, size);
+}

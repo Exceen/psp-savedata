@@ -7,10 +7,14 @@
 // Single-file sync, the macOS side of psp/files.c.
 // savedata-sync-files.conf (next to the executable) lists one file per line:
 //   key=/path/to/file      (~ is expanded; same keys as on the PSP)
+//   key=/path/to/folder/   (trailing '/' or an existing directory: synced as one ZIP via /folders)
 // The key is the file's name on the server (/files/<key>).
 
 // Load savedata-sync-files.conf; returns the number of entries (0 if none / no file)
 int files_load_config(void);
+
+// 1 if any configured entry is a folder
+int files_has_folders(void);
 
 // Scan the configured files (hash, size, PSP-style mtime); missing files are left out
 int files_scan_local(SaveList *list);
