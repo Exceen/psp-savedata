@@ -160,11 +160,14 @@ int ui_show_sync_list(SaveList *list) {
 
     // Build filtered list of only items with actions to show.
     // orig[] keeps each row's action, so a row switched off (action = NONE) can be switched on again.
+    // suggested[] keeps the action sync_compare chose, orig[] may be flipped by the user.
     int *indices = malloc(display_count * sizeof(int));
     SyncAction *orig = malloc(display_count * sizeof(SyncAction));
-    if (!indices || !orig) {
+    SyncAction *suggested = malloc(display_count * sizeof(SyncAction));
+    if (!indices || !orig || !suggested) {
         free(indices);
         free(orig);
+        free(suggested);
         return -1;
     }
 
@@ -172,6 +175,7 @@ int ui_show_sync_list(SaveList *list) {
     for (int i = 0; i < list->count; i++) {
         if (list->entries[i].action != SYNC_ACTION_NONE) {
             orig[idx] = list->entries[i].action;
+            suggested[idx] = orig[idx];
             indices[idx++] = i;
         }
     }
@@ -239,6 +243,12 @@ int ui_show_sync_list(SaveList *list) {
                 ui_print(2, row, is_on ? "[x]" : "[ ]");
             }
 
+            // '*' marks a direction the user flipped
+            if (orig[scroll_offset + i] != suggested[scroll_offset + i]) {
+                ui_set_color(COLOR_WHITE);
+                ui_print(14, row, "*");
+            }
+
             // Switched-off rows are drawn gray
             if (!is_on) action_color = COLOR_GRAY;
 
@@ -269,7 +279,7 @@ int ui_show_sync_list(SaveList *list) {
         }
 
         ui_set_color(COLOR_GRAY);
-        ui_status("[]: On/Off   /\\: All On/Off   X: Sync   O: Cancel");
+        ui_status("[]: On/Off  /\\: All  LEFT/RIGHT: Up/Download  X: Sync  O: Cancel");
 
         uint32_t btn = ui_wait_buttons();
 
@@ -282,6 +292,14 @@ int ui_show_sync_list(SaveList *list) {
             SaveEntry *entry = &list->entries[indices[selected]];
             if (orig[selected] != SYNC_ACTION_SKIP) {
                 entry->action = (entry->action == SYNC_ACTION_NONE) ? orig[selected] : SYNC_ACTION_NONE;
+            }
+        } else if (btn & (BTN_LEFT | BTN_RIGHT)) {
+            // Flip UPLOAD <-> DOWNLOAD, only if the item exists on both sides
+            SaveEntry *entry = &list->entries[indices[selected]];
+            if ((orig[selected] == SYNC_ACTION_UPLOAD || orig[selected] == SYNC_ACTION_DOWNLOAD) &&
+                entry->exists_local && entry->exists_remote) {
+                orig[selected] = (orig[selected] == SYNC_ACTION_UPLOAD) ? SYNC_ACTION_DOWNLOAD : SYNC_ACTION_UPLOAD;
+                entry->action = orig[selected];  // flipping also switches the row on
             }
         } else if (btn & BTN_TRIANGLE) {
             // All on, or all off if all are already on
@@ -298,14 +316,16 @@ int ui_show_sync_list(SaveList *list) {
             if (sync_count == 0) continue;
             free(indices);
             free(orig);
+            free(suggested);
             return sync_count;
         } else if (btn & BTN_CIRCLE) {
             // Restore the actions so the list is unchanged after cancel
             for (int i = 0; i < display_count; i++) {
-                list->entries[indices[i]].action = orig[i];
+                list->entries[indices[i]].action = suggested[i];
             }
             free(indices);
             free(orig);
+            free(suggested);
             return 0;
         }
     }

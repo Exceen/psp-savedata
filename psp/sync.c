@@ -13,7 +13,7 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
     for (int i = 0; i < local->count && result->count < MAX_SAVES; i++) {
         SaveEntry *entry = &result->entries[result->count];
         memcpy(entry, &local->entries[i], sizeof(SaveEntry));
-        entry->exists_local = 1;
+        // exists_local comes from the scan: a configured file can be missing on the memory stick
         entry->exists_remote = 0;
         // Preserve SKIP action, otherwise set to NONE
         if (entry->action != SYNC_ACTION_SKIP) {
@@ -42,8 +42,8 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
                     local_entry->action = SYNC_ACTION_UPLOAD;
                 } else if (remote_entry->modified > local_entry->modified) {
                     local_entry->action = SYNC_ACTION_DOWNLOAD;
-                    // Update with remote info for display
-                    local_entry->modified = remote_entry->modified;
+                    // Keep the local timestamp: if the user flips this to UPLOAD in the list,
+                    // the upload must send the local time, not the server's
                 } else {
                     // Same timestamp but different hash - conflict
                     // Default to upload (local wins on tie)

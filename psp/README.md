@@ -40,6 +40,8 @@ This produces `EBOOT.PBP`.
 3. Select "Sync Saves"
 4. Review list of changed saves
 5. Optionally switch single rows off with SQUARE (or all with TRIANGLE)
+   and flip a row between UPLOAD and DOWNLOAD with LEFT/RIGHT (e.g. to restore the server copy
+   after testing; a flipped row is marked with `*`)
 6. Press X to sync the rows that are switched on
 
 ## Controls
@@ -48,6 +50,7 @@ This produces `EBOOT.PBP`.
 - X: Confirm/Select
 - SQUARE: Switch the selected row on/off (sync list)
 - TRIANGLE: Switch all rows on/off (sync list)
+- LEFT/RIGHT: Flip the selected row between UPLOAD and DOWNLOAD (sync list, only if it exists locally and on the server)
 - O: Cancel/Back
 - START: Cancel sync in progress
 
