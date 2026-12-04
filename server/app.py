@@ -135,18 +135,20 @@ def calculate_hash(save_path: Path) -> str:
     try:
         sha256 = hashlib.sha256()
         with zipfile.ZipFile(save_path, "r") as zf:
-            # Sort filenames for consistent ordering (PSP reads in directory order)
-            # PSP skips directories, so we do too
-            for name in sorted(zf.namelist()):
-                if name.endswith('/'):
+            # Sort by the raw name bytes like the clients (strcmp); zipfile decodes names
+            # without the UTF-8 flag as cp437, so non-ASCII names need the raw bytes
+            entries = sorted(((zip_entry_raw_name(info), info) for info in zf.infolist()),
+                             key=lambda e: e[0])
+            for raw, info in entries:
+                if raw.endswith(b"/"):
                     continue  # Skip directories
                 # Hash filename (just the basename, not path)
-                basename = name.split('/')[-1] if '/' in name else name
-                if basename.startswith('.'):
+                basename = raw.split(b"/")[-1]
+                if basename.startswith(b"."):
                     continue  # Skip hidden files
-                sha256.update(basename.encode('utf-8'))
+                sha256.update(basename)
                 # Hash file content
-                sha256.update(zf.read(name))
+                sha256.update(zf.read(info))
         return sha256.hexdigest()
     except (zipfile.BadZipFile, IOError):
         return ""

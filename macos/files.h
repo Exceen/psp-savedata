@@ -22,6 +22,9 @@ int files_scan_local(SaveList *list);
 // Add sync entries for the configured files to result (remote keys not in the config are ignored)
 int files_compare(SaveList *local, SaveList *remote, SaveList *result);
 
+// Store the hash of an in-sync entry as its last-sync state
+void files_record_state(const SaveEntry *entry);
+
 // Upload or download one file entry (entry->is_file)
 int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallback callback);
 

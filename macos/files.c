@@ -557,13 +557,34 @@ int files_compare(SaveList *local, SaveList *remote, SaveList *result) {
             e->action = SYNC_ACTION_UPLOAD;
         } else if (!l && r) {
             e->action = SYNC_ACTION_DOWNLOAD;
-        } else if (strcmp(l->hash, r->hash) != 0) {
+        } else if (strcmp(l->hash, r->hash) == 0) {
+            // In sync; remember the hash if the state file doesn't have it yet (main.c, not in dry runs)
+            char synced_hash[HASH_LEN];
+            state_get(key, synced_hash);
+            e->record_state = strcmp(synced_hash, l->hash) != 0;
+            e->modified = r->modified;
+        } else {
             // Same rules as for saves (sync.c), with the last sync stored in the state file
             char synced_hash[HASH_LEN];
             uint64_t last_synced = state_get(key, synced_hash);
-            if (last_synced > 0 && r->modified > last_synced) {
-                // Local content differs from what was synced last time: local changes too
-                e->conflict = synced_hash[0] && strcmp(synced_hash, l->hash) != 0;
+            if (synced_hash[0] && strcmp(l->hash, synced_hash) == 0) {
+                // Only the server changed
+                e->action = SYNC_ACTION_DOWNLOAD;
+                e->modified = r->modified;
+            } else if (synced_hash[0] && strcmp(r->hash, synced_hash) == 0) {
+                // Only the local file changed
+                e->action = SYNC_ACTION_UPLOAD;
+            } else if (synced_hash[0]) {
+                // Both changed: newer timestamp suggests the direction, the user must confirm
+                e->conflict = 1;
+                if (r->modified > l->modified) {
+                    e->action = SYNC_ACTION_DOWNLOAD;
+                    e->modified = r->modified;
+                } else {
+                    e->action = SYNC_ACTION_UPLOAD;
+                }
+            } else if (last_synced > 0 && r->modified > last_synced) {
+                // No hash from the last sync (state line of an older version): timestamps decide
                 e->action = SYNC_ACTION_DOWNLOAD;
                 e->modified = r->modified;
             } else if (last_synced > 0) {
@@ -625,6 +646,10 @@ static int write_file(const char *path, const uint8_t *buffer, uint32_t size) {
         return -1;
     }
     return rename(tmp_path, path) == 0 ? 0 : -1;
+}
+
+void files_record_state(const SaveEntry *entry) {
+    state_set(entry->game_id, entry->modified, entry->hash);
 }
 
 int files_sync_entry(SaveEntry *entry, int current, int total, SyncProgressCallback callback) {

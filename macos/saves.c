@@ -560,14 +560,31 @@ uint64_t unix_to_psp_timestamp(time_t unix_time) {
     return ts;
 }
 
-void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime) {
+void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime, const char *hash) {
     char mtime_path[MAX_PATH_LEN];
     snprintf(mtime_path, sizeof(mtime_path), "%s/%s/.sync_mtime", g_savedata_path, game_id);
     FILE *fp = fopen(mtime_path, "w");
     if (fp) {
-        fprintf(fp, "%llu\n", (unsigned long long)psp_mtime);
+        // Line 1: server timestamp, line 2: hash of the synced content (missing in old markers)
+        fprintf(fp, "%llu\n%s\n", (unsigned long long)psp_mtime, hash ? hash : "");
         fclose(fp);
     }
+}
+
+void saves_get_sync_hash(const char *game_id, char *hash_out) {
+    char mtime_path[MAX_PATH_LEN];
+    snprintf(mtime_path, sizeof(mtime_path), "%s/%s/.sync_mtime", g_savedata_path, game_id);
+    hash_out[0] = '\0';
+    FILE *fp = fopen(mtime_path, "r");
+    if (!fp) return;
+    char buf[32];
+    char line[HASH_LEN + 8];
+    if (fgets(buf, sizeof(buf), fp) && fgets(line, sizeof(line), fp)) {
+        int len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (len == HASH_LEN - 1) strcpy(hash_out, line);
+    }
+    fclose(fp);
 }
 
 uint64_t saves_get_sync_mtime(const char *game_id) {

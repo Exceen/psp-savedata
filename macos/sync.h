@@ -16,4 +16,7 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback);
 // Count entries with pending actions
 int sync_count_pending(SaveList *list);
 
+// Store the last-sync hash of entries that are in sync but have none stored yet
+void sync_record_state(SaveList *list);
+
 #endif

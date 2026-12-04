@@ -26,7 +26,8 @@ typedef struct {
     int exists_remote;
     SyncAction action;
     int is_file;            // 1 = single file from savedata-sync-files.conf
-    int conflict;           // 1 = changed locally AND on the server since the last sync (DOWNLOAD overwrites local changes)
+    int conflict;           // 1 = changed locally AND on the server since the last sync (syncing overwrites one side)
+    int record_state;       // 1 = in sync, but the last-sync hash is not stored yet
 } SaveEntry;
 
 typedef struct {

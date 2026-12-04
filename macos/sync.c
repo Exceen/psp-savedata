@@ -37,8 +37,35 @@ int sync_compare(SaveList *local, SaveList *remote, SaveList *result) {
                 continue;
             }
 
-            if (strcmp(local_entry->hash, remote_entry->hash) != 0) {
-                // Different! Check if server changed since our last sync
+            char synced_hash[HASH_LEN];
+            saves_get_sync_hash(local_entry->game_id, synced_hash);
+
+            if (strcmp(local_entry->hash, remote_entry->hash) == 0) {
+                // In sync; remember the hash if the marker doesn't have it yet (main.c, not in dry runs)
+                local_entry->record_state = strcmp(synced_hash, local_entry->hash) != 0;
+            } else if (synced_hash[0]) {
+                // Decide by which side differs from the content of the last sync. Timestamps
+                // come from different clocks (PSP / Mac) and are not reliable for this.
+                if (strcmp(local_entry->hash, synced_hash) == 0) {
+                    // Only the server changed → download
+                    local_entry->action = SYNC_ACTION_DOWNLOAD;
+                    local_entry->modified = remote_entry->modified;
+                } else if (strcmp(remote_entry->hash, synced_hash) == 0) {
+                    // Only the local save changed → upload
+                    local_entry->action = SYNC_ACTION_UPLOAD;
+                } else {
+                    // Both changed: newer timestamp suggests the direction, the user must confirm
+                    local_entry->conflict = 1;
+                    if (remote_entry->modified > local_entry->modified) {
+                        local_entry->action = SYNC_ACTION_DOWNLOAD;
+                        local_entry->modified = remote_entry->modified;
+                    } else {
+                        local_entry->action = SYNC_ACTION_UPLOAD;
+                    }
+                }
+            } else {
+                // Different, no hash from the last sync (marker of an older version or none):
+                // check if server changed since our last sync by timestamps
                 uint64_t last_synced = saves_get_sync_mtime(local_entry->game_id);
                 if (last_synced > 0 && remote_entry->modified > last_synced) {
                     // Server got a newer save from another device → download.
@@ -126,7 +153,7 @@ static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCa
         if (ret == 0) {
             entry->exists_remote = 1;
             entry->action = SYNC_ACTION_NONE;
-            saves_write_sync_mtime(entry->game_id, entry->modified);
+            saves_write_sync_mtime(entry->game_id, entry->modified, entry->hash);
         }
         return ret;
     }
@@ -153,8 +180,8 @@ static int sync_execute(SaveEntry *entry, int current, int total, SyncProgressCa
             entry->action = SYNC_ACTION_NONE;
             saves_calc_hash(entry->game_id, entry->hash);
 
-            // Store remote's timestamp so next sync doesn't think local is newer
-            saves_write_sync_mtime(entry->game_id, entry->modified);
+            // Store remote's timestamp and the synced hash for the next comparison
+            saves_write_sync_mtime(entry->game_id, entry->modified, entry->hash);
         }
         return ret;
     }
@@ -188,6 +215,19 @@ int sync_execute_all(SaveList *list, SyncProgressCallback callback) {
     printf("\nSync complete: %d succeeded, %d failed\n", success, errors);
 
     return errors > 0 ? -errors : 0;
+}
+
+void sync_record_state(SaveList *list) {
+    for (int i = 0; i < list->count; i++) {
+        SaveEntry *e = &list->entries[i];
+        if (!e->record_state || e->action != SYNC_ACTION_NONE) continue;
+        if (e->is_file) {
+            files_record_state(e);
+        } else {
+            saves_write_sync_mtime(e->game_id, e->modified, e->hash);
+        }
+        e->record_state = 0;
+    }
 }
 
 int sync_count_pending(SaveList *list) {

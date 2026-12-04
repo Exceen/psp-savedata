@@ -152,6 +152,9 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // Items already in sync: store their hash, so later changes can be told apart
+    if (!dry_run) sync_record_state(&combined_saves);
+
     int pending = sync_count_pending(&combined_saves);
     int skip_count = 0;
     for (int i = 0; i < combined_saves.count; i++) {
@@ -197,12 +200,12 @@ int main(int argc, char *argv[]) {
         const char *action_color;
 
         switch (e->action) {
+            // '!' = changed here AND on the server, syncing overwrites one side's changes
             case SYNC_ACTION_UPLOAD:
-                action_str = "UPLOAD";
-                action_color = COLOR_GREEN;
+                action_str = e->conflict ? "UPLOAD!" : "UPLOAD";
+                action_color = e->conflict ? COLOR_RED : COLOR_GREEN;
                 break;
             case SYNC_ACTION_DOWNLOAD:
-                // '!' = changed here too, the download overwrites the local changes
                 action_str = e->conflict ? "DOWNLOAD!" : "DOWNLOAD";
                 action_color = e->conflict ? COLOR_RED : COLOR_YELLOW;
                 break;
@@ -227,11 +230,12 @@ int main(int argc, char *argv[]) {
     int conflicts = 0;
     for (int i = 0; i < combined_saves.count; i++) {
         SaveEntry *e = &combined_saves.entries[i];
-        if (e->action == SYNC_ACTION_DOWNLOAD && e->conflict) conflicts++;
+        if ((e->action == SYNC_ACTION_DOWNLOAD || e->action == SYNC_ACTION_UPLOAD) && e->conflict) conflicts++;
     }
     if (conflicts > 0) {
-        printf("\n%sWarning:%s %d item(s) marked DOWNLOAD! changed here AND on the server since the last sync.\n"
-               "Downloading them overwrites the local changes (the server keeps no copy of them).\n",
+        printf("\n%sWarning:%s %d item(s) marked with ! changed here AND on the server since the last sync.\n"
+               "DOWNLOAD! overwrites the local changes (no copy is kept), UPLOAD! overwrites the\n"
+               "server's changes (the server keeps a backup).\n",
                COLOR_RED, COLOR_RESET, conflicts);
     }
 
@@ -244,10 +248,10 @@ int main(int argc, char *argv[]) {
     if (conflicts > 0) {
         int overwrite = 0;
         if (auto_yes) {
-            printf("%s-y does not overwrite local changes: skipping them, run without -y to decide.%s\n",
+            printf("%s-y does not sync items changed on both sides: skipping them, run without -y to decide.%s\n",
                    COLOR_YELLOW, COLOR_RESET);
         } else {
-            printf("Overwrite the local changes with the server version? [y/N] ");
+            printf("Sync the items marked with ! anyway? [y/N] ");
             fflush(stdout);
             char answer[16];
             overwrite = fgets(answer, sizeof(answer), stdin) && (answer[0] == 'y' || answer[0] == 'Y');
@@ -255,9 +259,11 @@ int main(int argc, char *argv[]) {
         if (!overwrite) {
             for (int i = 0; i < combined_saves.count; i++) {
                 SaveEntry *e = &combined_saves.entries[i];
-                if (e->action == SYNC_ACTION_DOWNLOAD && e->conflict) e->action = SYNC_ACTION_NONE;
+                if ((e->action == SYNC_ACTION_DOWNLOAD || e->action == SYNC_ACTION_UPLOAD) && e->conflict) {
+                    e->action = SYNC_ACTION_NONE;
+                }
             }
-            printf("Skipped %d item(s) with local changes.\n", conflicts);
+            printf("Skipped %d item(s) changed on both sides.\n", conflicts);
             if (sync_count_pending(&combined_saves) == 0) {
                 printf("Nothing left to sync.\n");
                 net_shutdown();

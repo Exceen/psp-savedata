@@ -27,7 +27,10 @@ int saves_unpack(const char *game_id, const uint8_t *buffer, uint32_t size);
 uint64_t saves_get_mtime(const char *game_id);
 
 // Store the remote's PSP timestamp after a successful download
-void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime);
+void saves_write_sync_mtime(const char *game_id, uint64_t psp_mtime, const char *hash);
+
+// Hash of the content at the last sync ("" if unknown, e.g. markers of older versions)
+void saves_get_sync_hash(const char *game_id, char *hash_out);
 
 // Look up title from sync rules, returns NULL if not found
 const char* saves_get_rule_title(const char *game_id);
