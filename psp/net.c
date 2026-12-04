@@ -487,7 +487,7 @@ int net_init(void) {
 
     // Show success with IP
     ui_set_color(COLOR_GREEN);
-    ui_print(0, 4, "Connected!        ");
+    ui_printf(0, 4, "%-40s", "Connected!");
     ui_set_color(COLOR_WHITE);
 
     union SceNetApctlInfo info;
